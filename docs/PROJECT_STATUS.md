@@ -2,6 +2,10 @@
 
 ## Current checkpoint
 
+The latest 640×480 cockpit run measured **2.80 FPS**, with a **344 ms** median frame interval. In a synchronized sample, 131 graphics notifications took **890 ms**, about **18%** of elapsed time. Programmable rendering took 58%, clears took less than 1%, and 24% remained unattributed. The notification timing includes waiting for the game's interrupt acknowledgement. The next investigation is where that wait spends its time.
+
+The CPU now decodes vertex instructions when the active program changes. The vertex fixture took 6.3% less time across paired runs and passed the output, program upload and constant-state tests. The live sample also used less time per vertex. Overall cockpit frame time stayed near the previous measurements.
+
 The running Mission 00 cockpit delivered **2.87 FPS at 640×480** in two matched 15-second samples, with median frame intervals of **343 and 342 ms**. Both launches reached the mission through the original engine-start controls and displayed the instruments, terrain and advancing mission clock.
 
 The synchronized profiles placed about **59%** of elapsed time inside programmable draws and about **42%** in CPU primitive processing and waits. A direct color-write experiment passed renderer checks and cut a synthetic fixture from **362 ms to 278 ms**, but the running game gained less than 1% in median frame time. The change was removed. The measurements point to primitive processing and the work outside programmable draws as the areas still to investigate. **Stable 30 FPS and both required mission completions remain open.**

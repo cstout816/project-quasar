@@ -1,0 +1,429 @@
+diff --git a/src/kernel/nv2a_vsh_interp.c b/src/kernel/nv2a_vsh_interp.c
+--- a/src/kernel/nv2a_vsh_interp.c
++++ b/src/kernel/nv2a_vsh_interp.c
+@@ -39,6 +39,7 @@
+ static uint32_t s_load_slot, s_load_word, s_start_slot;
+ static uint32_t s_const_load, s_const_word;
+ static uint32_t s_cxt_write;
++static int s_program_dirty = 1;
+ 
+ static uint32_t field(const uint32_t *ins, int dw, int lo, int width)
+ {
+@@ -55,15 +56,24 @@
+ 
+ void nv2a_vsh_program_word(uint32_t word)
+ {
+-    if (s_load_slot < NV2A_VSH_SLOTS)
++    if (s_load_slot < NV2A_VSH_SLOTS
++        && s_program[s_load_slot][s_load_word] != word) {
+         s_program[s_load_slot][s_load_word] = word;
++        s_program_dirty = 1;
++    }
+     if (++s_load_word == 4) {
+         s_load_word = 0;
+         s_load_slot++;
+     }
+ }
+ 
+-void nv2a_vsh_set_start_slot(uint32_t slot) { s_start_slot = slot; }
++void nv2a_vsh_set_start_slot(uint32_t slot)
++{
++    if (s_start_slot != slot) {
++        s_start_slot = slot;
++        s_program_dirty = 1;
++    }
++}
+ void nv2a_vsh_set_cxt_write(uint32_t enable) { s_cxt_write = enable; }
+ 
+ void nv2a_vsh_set_constant_load(uint32_t index)
+@@ -90,8 +100,10 @@
+ 
+ void nv2a_vsh_set_instruction(uint32_t slot, const uint32_t words[4])
+ {
+-    if (slot < NV2A_VSH_SLOTS)
++    if (slot < NV2A_VSH_SLOTS) {
+         memcpy(s_program[slot], words, sizeof s_program[slot]);
++        s_program_dirty = 1;
++    }
+ }
+ 
+ /* ---- disassembly (RECOMP_VSH_DUMP) --------------------------------------- */
+@@ -104,10 +116,25 @@
+     "nop", "mov", "rcp", "rcc", "rsq", "exp", "log", "lit"
+ };
+ 
+-static void dis_src(char *b, size_t n, const uint32_t *ins, int which)
+-{
+-    static const char sw[] = "xyzw";
++typedef struct {
++    uint8_t swizzle[4];
++    uint8_t mux, index, negate, relative;
++} DecodedSource;
++
++typedef struct {
++    DecodedSource src[3];
++    uint8_t mac, ilu, mac_mask, ilu_mask, tdst, omask, oaddr;
++    uint8_t uses_b, uses_c, to_output, from_ilu;
++} DecodedInstruction;
++
++static DecodedInstruction s_decoded[NV2A_VSH_SLOTS];
++static uint32_t s_decoded_end, s_active_inputs;
++static int s_has_final;
++
++static DecodedSource decode_src(const uint32_t *ins, int which)
++{
+     uint32_t neg, swz, mux, reg;
++    DecodedSource src;
+ 
+     if (which == 0) {
+         neg = field(ins, 1, 8, 1); swz = field(ins, 1, 0, 8);
+@@ -120,19 +147,39 @@
+         mux = field(ins, 3, 28, 2);
+         reg = (field(ins, 2, 0, 2) << 2) | field(ins, 3, 30, 2);
+     }
++    src.mux = (uint8_t)mux;
+     if (mux == 1)
+-        snprintf(b, n, "%sR%u", neg ? "-" : "", reg);
++        src.index = (uint8_t)reg;
+     else if (mux == 2)
+-        snprintf(b, n, "%sv%u", neg ? "-" : "", field(ins, 1, 9, 4));
++        src.index = (uint8_t)field(ins, 1, 9, 4);
+     else
+-        snprintf(b, n, "%sc[%s%u]", neg ? "-" : "",
+-                 field(ins, 3, 1, 1) ? "a0.x+" : "", field(ins, 1, 13, 8));
+-    {
+-        size_t l = strlen(b);
+-        if (l + 6 < n)
+-            snprintf(b + l, n - l, ".%c%c%c%c", sw[(swz >> 6) & 3],
+-                     sw[(swz >> 4) & 3], sw[(swz >> 2) & 3], sw[swz & 3]);
+-    }
++        src.index = (uint8_t)field(ins, 1, 13, 8);
++    src.negate = (uint8_t)neg;
++    src.relative = (uint8_t)field(ins, 3, 1, 1);
++    src.swizzle[0] = (uint8_t)((swz >> 6) & 3);
++    src.swizzle[1] = (uint8_t)((swz >> 4) & 3);
++    src.swizzle[2] = (uint8_t)((swz >> 2) & 3);
++    src.swizzle[3] = (uint8_t)(swz & 3);
++    return src;
++}
++
++static void dis_src(char *b, size_t n, const uint32_t *ins, int which)
++{
++    static const char sw[] = "xyzw";
++    DecodedSource src = decode_src(ins, which);
++    size_t written;
++
++    if (src.mux == 1)
++        snprintf(b, n, "%sR%u", src.negate ? "-" : "", src.index);
++    else if (src.mux == 2)
++        snprintf(b, n, "%sv%u", src.negate ? "-" : "", src.index);
++    else
++        snprintf(b, n, "%sc[%s%u]", src.negate ? "-" : "",
++                 src.relative ? "a0.x+" : "", src.index);
++    written = strlen(b);
++    if (written + 6 < n)
++        snprintf(b + written, n - written, ".%c%c%c%c", sw[src.swizzle[0]],
++                 sw[src.swizzle[1]], sw[src.swizzle[2]], sw[src.swizzle[3]]);
+ }
+ 
+ static void dump_program(uint32_t start)
+@@ -191,43 +238,31 @@
+ 
+ typedef struct { float v[4]; } vec4;
+ 
+-static vec4 read_src(const uint32_t *ins, int which,
++static vec4 read_src(const DecodedSource *src,
+                      const float in[NV2A_VSH_INPUTS][4],
+                      const vec4 *temp, const vec4 *opos, int a0)
+ {
+-    uint32_t neg, swz, mux, reg;
++    uint32_t index = src->index;
+     const float *s;
+     vec4 r;
+ 
+-    if (which == 0) {
+-        neg = field(ins, 1, 8, 1); swz = field(ins, 1, 0, 8);
+-        mux = field(ins, 2, 26, 2); reg = field(ins, 2, 28, 4);
+-    } else if (which == 1) {
+-        neg = field(ins, 2, 25, 1); swz = field(ins, 2, 17, 8);
+-        mux = field(ins, 2, 11, 2); reg = field(ins, 2, 13, 4);
+-    } else {
+-        neg = field(ins, 2, 10, 1); swz = field(ins, 2, 2, 8);
+-        mux = field(ins, 3, 28, 2);
+-        reg = (field(ins, 2, 0, 2) << 2) | field(ins, 3, 30, 2);
+-    }
+-
+-    if (mux == 1)
+-        s = (reg == 12) ? opos->v : (reg < 12 ? temp[reg].v : temp[0].v);
+-    else if (mux == 2)
+-        s = in[field(ins, 1, 9, 4)];
++    if (src->mux == 1)
++        s = index == 12 ? opos->v : (index < 12 ? temp[index].v : temp[0].v);
++    else if (src->mux == 2)
++        s = in[index];
+     else {
+-        int ci = (int)field(ins, 1, 13, 8);
+-        if (field(ins, 3, 1, 1))
++        int ci = (int)index;
++        if (src->relative)
+             ci += a0;
+         if (ci < 0 || ci >= NV2A_VSH_CONSTANTS)
+             ci = 0;
+         s = s_const[ci];
+     }
+-    r.v[0] = s[(swz >> 6) & 3];
+-    r.v[1] = s[(swz >> 4) & 3];
+-    r.v[2] = s[(swz >> 2) & 3];
+-    r.v[3] = s[swz & 3];
+-    if (neg) {
++    r.v[0] = s[src->swizzle[0]];
++    r.v[1] = s[src->swizzle[1]];
++    r.v[2] = s[src->swizzle[2]];
++    r.v[3] = s[src->swizzle[3]];
++    if (src->negate) {
+         r.v[0] = -r.v[0]; r.v[1] = -r.v[1];
+         r.v[2] = -r.v[2]; r.v[3] = -r.v[3];
+     }
+@@ -331,24 +366,55 @@
+     SOURCE_B, SOURCE_B, SOURCE_B, 0, 0, 0
+ };
+ 
+-uint32_t nv2a_vsh_input_mask(void)
+-{
+-    uint32_t mask = 0, slot;
+-
++/* Only instruction uploads and start-slot changes invalidate the decode.
++ * Keep inputs, temporaries, constants and vertex-side writes live. */
++static void decode_active_program(void)
++{
++    uint32_t slot;
++
++    s_program_dirty = 0;
++    s_active_inputs = 0;
++    s_decoded_end = s_start_slot;
++    s_has_final = 0;
+     for (slot = s_start_slot; slot < NV2A_VSH_SLOTS; ++slot) {
+         const uint32_t *ins = s_program[slot];
+-        uint32_t mac = field(ins, 1, 21, 4), ilu = field(ins, 1, 25, 3);
+-        uint32_t sources = mac_extra_sources[mac];
++        DecodedInstruction *d = &s_decoded[slot];
++        uint32_t sources;
++
++        d->mac = (uint8_t)field(ins, 1, 21, 4);
++        d->ilu = (uint8_t)field(ins, 1, 25, 3);
++        sources = mac_extra_sources[d->mac];
++        d->uses_b = (sources & SOURCE_B) != 0;
++        d->uses_c = d->ilu || (sources & SOURCE_C);
++        d->mac_mask = (uint8_t)field(ins, 3, 24, 4);
++        d->ilu_mask = (uint8_t)field(ins, 3, 16, 4);
++        d->tdst = (uint8_t)field(ins, 3, 20, 4);
++        d->omask = (uint8_t)field(ins, 3, 12, 4);
++        d->oaddr = (uint8_t)field(ins, 3, 3, 8);
++        d->to_output = (uint8_t)field(ins, 3, 11, 1);
++        d->from_ilu = (uint8_t)field(ins, 3, 2, 1);
++        d->src[0] = decode_src(ins, 0);
++        d->src[1] = decode_src(ins, 1);
++        d->src[2] = decode_src(ins, 2);
+ 
+         /* All three operand muxes share the instruction's input index. */
+-        if ((mac && field(ins, 2, 26, 2) == 2)
+-            || ((sources & SOURCE_B) && field(ins, 2, 11, 2) == 2)
+-            || ((ilu || (sources & SOURCE_C)) && field(ins, 3, 28, 2) == 2))
+-            mask |= 1u << field(ins, 1, 9, 4);
+-        if (field(ins, 3, 0, 1))
++        if ((d->mac && d->src[0].mux == 2)
++            || (d->uses_b && d->src[1].mux == 2)
++            || (d->uses_c && d->src[2].mux == 2))
++            s_active_inputs |= 1u << field(ins, 1, 9, 4);
++        s_decoded_end = slot + 1;
++        if (field(ins, 3, 0, 1)) {
++            s_has_final = 1;
+             break;
+-    }
+-    return mask;
++        }
++    }
++}
++
++uint32_t nv2a_vsh_input_mask(void)
++{
++    if (s_program_dirty)
++        decode_active_program();
++    return s_active_inputs;
+ }
+ 
+ int nv2a_vsh_run(const float in[NV2A_VSH_INPUTS][4], Nv2aVshOutput *out)
+@@ -390,23 +456,23 @@
+      * unwritten stage at infinity. */
+     outregs[9][3] = outregs[10][3] = outregs[11][3] = outregs[12][3] = 1.0f;
+ 
+-    for (s = s_start_slot; s < NV2A_VSH_SLOTS; s++) {
+-        const uint32_t *ins = s_program[s];
+-        uint32_t mac = field(ins, 1, 21, 4), ilu = field(ins, 1, 25, 3);
+-        uint32_t mac_mask = field(ins, 3, 24, 4), ilu_mask = field(ins, 3, 16, 4);
+-        uint32_t tdst = field(ins, 3, 20, 4);
+-        uint32_t omask = field(ins, 3, 12, 4), oaddr = field(ins, 3, 3, 8);
+-        uint32_t sources = mac_extra_sources[mac];
++    if (s_program_dirty)
++        decode_active_program();
++    for (s = s_start_slot; s < s_decoded_end; s++) {
++        const DecodedInstruction *ins = &s_decoded[s];
++        uint32_t mac = ins->mac, ilu = ins->ilu;
++        uint32_t mac_mask = ins->mac_mask, ilu_mask = ins->ilu_mask;
++        uint32_t tdst = ins->tdst, omask = ins->omask, oaddr = ins->oaddr;
+         vec4 c = {{0, 0, 0, 0}};
+         vec4 mres = {{0, 0, 0, 0}}, ires = {{0, 0, 0, 0}};
+ 
+-        if (ilu || (sources & SOURCE_C))
+-            c = read_src(ins, 2, in, temp, &opos, a0);
++        if (ins->uses_c)
++            c = read_src(&ins->src[2], in, temp, &opos, a0);
+         if (mac) {
+-            vec4 a = read_src(ins, 0, in, temp, &opos, a0);
++            vec4 a = read_src(&ins->src[0], in, temp, &opos, a0);
+             vec4 b = {{0, 0, 0, 0}};
+-            if (sources & SOURCE_B)
+-                b = read_src(ins, 1, in, temp, &opos, a0);
++            if (ins->uses_b)
++                b = read_src(&ins->src[1], in, temp, &opos, a0);
+             mres = run_mac(mac, a, b, c, &a0);
+         }
+         if (ilu)
+@@ -427,8 +493,8 @@
+             if (d) write_masked(d, &ires, ilu_mask);
+         }
+         if (omask) {
+-            const vec4 *src = field(ins, 3, 2, 1) ? &ires : &mres;
+-            if (!field(ins, 3, 11, 1)) {                  /* to c[] */
++            const vec4 *src = ins->from_ilu ? &ires : &mres;
++            if (!ins->to_output) {                        /* to c[] */
+                 if (s_cxt_write && oaddr < NV2A_VSH_CONSTANTS)
+                     write_masked(s_const[oaddr], src, omask);
+             } else if (oaddr == 0) {
+@@ -437,17 +503,16 @@
+                 write_masked(outregs[oaddr], src, omask);
+             }
+         }
+-        if (field(ins, 3, 0, 1)) {
+-            memcpy(out->pos, opos.v, sizeof out->pos);
+-            memcpy(out->d0, outregs[3], sizeof out->d0);
+-            memcpy(out->d1, outregs[4], sizeof out->d1);
+-            memcpy(out->fog, outregs[5], sizeof out->fog);
+-            memcpy(out->tex[0], outregs[9], sizeof out->tex[0]);
+-            memcpy(out->tex[1], outregs[10], sizeof out->tex[1]);
+-            memcpy(out->tex[2], outregs[11], sizeof out->tex[2]);
+-            memcpy(out->tex[3], outregs[12], sizeof out->tex[3]);
+-            return 1;
+-        }
+-    }
+-    return 0;
+-}
++    }
++    if (!s_has_final)
++        return 0;
++    memcpy(out->pos, opos.v, sizeof out->pos);
++    memcpy(out->d0, outregs[3], sizeof out->d0);
++    memcpy(out->d1, outregs[4], sizeof out->d1);
++    memcpy(out->fog, outregs[5], sizeof out->fog);
++    memcpy(out->tex[0], outregs[9], sizeof out->tex[0]);
++    memcpy(out->tex[1], outregs[10], sizeof out->tex[1]);
++    memcpy(out->tex[2], outregs[11], sizeof out->tex[2]);
++    memcpy(out->tex[3], outregs[12], sizeof out->tex[3]);
++    return 1;
++}
+diff --git a/tests/nv2a_vsh/nv2a_vsh_test.c b/tests/nv2a_vsh/nv2a_vsh_test.c
+--- a/tests/nv2a_vsh/nv2a_vsh_test.c
++++ b/tests/nv2a_vsh/nv2a_vsh_test.c
+@@ -81,6 +81,79 @@
+     return 1;
+ }
+ 
++static int check_program_mutation(void)
++{
++    const unsigned slot = NV2A_VSH_SLOTS - 2;
++    const unsigned final_output = (15u << 12) | (1u << 11) | 1u;
++    uint32_t a[4] = {0, (1u << 21) | (2u << 9), 0, final_output};
++    uint32_t b[4] = {0, (1u << 21) | (4u << 9), 0, final_output};
++    float in[NV2A_VSH_INPUTS][4] = {{0}};
++    Nv2aVshOutput o;
++
++    in[2][0] = 2.0f;
++    in[3][0] = 3.0f;
++    in[4][0] = 4.0f;
++    src(a, 0, V, 0, XYZW);
++    src(b, 0, V, 0, XYZW);
++    nv2a_vsh_set_instruction(slot, a);
++    nv2a_vsh_set_instruction(slot + 1, b);
++    nv2a_vsh_set_start_slot(slot);
++    if (nv2a_vsh_input_mask() != (1u << 2)
++        || !nv2a_vsh_run(in, &o) || o.pos[0] != 2.0f)
++        return 0;
++
++    /* The second word is visible before the final two words arrive. */
++    a[1] ^= (2u ^ 3u) << 9;
++    nv2a_vsh_set_load_slot(slot);
++    nv2a_vsh_program_word(a[0]);
++    nv2a_vsh_program_word(a[1]);
++    if (!nv2a_vsh_run(in, &o) || o.pos[0] != 3.0f
++        || nv2a_vsh_input_mask() != (1u << 3))
++        return 0;
++
++    nv2a_vsh_program_word(a[2]);
++    nv2a_vsh_program_word(a[3] & ~1u);
++    if (nv2a_vsh_input_mask() != ((1u << 3) | (1u << 4))
++        || !nv2a_vsh_run(in, &o) || o.pos[0] != 4.0f)
++        return 0;
++
++    nv2a_vsh_set_start_slot(slot + 1);
++    if (nv2a_vsh_input_mask() != (1u << 4)
++        || !nv2a_vsh_run(in, &o) || o.pos[0] != 4.0f)
++        return 0;
++    nv2a_vsh_set_start_slot(NV2A_VSH_SLOTS);
++    return nv2a_vsh_input_mask() == 0 && !nv2a_vsh_run(in, &o);
++}
++
++static int check_live_constants(void)
++{
++    uint32_t write[4] = {0, (1u << 21), 0, (15u << 12) | (7u << 3)};
++    uint32_t read[4] = {0, (1u << 21) | (7u << 13), 0,
++                        (15u << 12) | (1u << 11) | 1u};
++    float in[NV2A_VSH_INPUTS][4] = {{0}};
++    const float initial[4] = {1, 0, 0, 0};
++    Nv2aVshOutput o;
++
++    src(write, 0, V, 0, XYZW);
++    src(read, 0, C, 0, XYZW);
++    nv2a_vsh_set_instruction(0, write);
++    nv2a_vsh_set_instruction(1, read);
++    nv2a_vsh_set_start_slot(0);
++    nv2a_vsh_set_constant(7, initial);
++    nv2a_vsh_set_cxt_write(0);
++    in[0][0] = 2.0f;
++    if (!nv2a_vsh_run(in, &o) || o.pos[0] != 1.0f)
++        return 0;
++    nv2a_vsh_set_cxt_write(1);
++    if (!nv2a_vsh_run(in, &o) || o.pos[0] != 2.0f)
++        return 0;
++    in[0][0] = 3.0f;
++    if (!nv2a_vsh_run(in, &o) || o.pos[0] != 3.0f)
++        return 0;
++    nv2a_vsh_set_cxt_write(0);
++    return nv2a_vsh_run(in, &o) && o.pos[0] == 3.0f;
++}
++
+ int main(void)
+ {
+     uint32_t i0[4] = {0}, i1[4] = {0}, i2[4] = {0};
+@@ -122,5 +195,10 @@
+         return 1;
+     }
+     puts("ok: paired screen-space epilogue");
+-    return check_input_mask() ? 0 : 1;
+-}
++    if (!check_input_mask() || !check_program_mutation() || !check_live_constants()) {
++        puts("FAIL: program mutation or live constant behavior");
++        return 1;
++    }
++    puts("ok: partial upload, FINAL changes, start-slot changes and live constants");
++    return 0;
++}

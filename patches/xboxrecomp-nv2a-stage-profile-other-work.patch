@@ -1,0 +1,150 @@
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3911,7 +3911,9 @@
+ static struct {
+     uint64_t start, start_ms, frequency;
+     uint64_t total, vertex, primitive;
++    uint64_t fixed, clear, notify;
+     uint64_t draws, vertices, cpu_draws, vulkan_draws, failed_draws;
++    uint64_t fixed_draws, clears, notifications;
+     int done;
+ } s_xf_stage_profile;
+ 
+@@ -3952,6 +3954,17 @@
+     return s_xf_stage_profile.start;
+ }
+ 
++/* These stages execute on the same method stream as programmable draws.
++ * Count only completed calls inside the existing one-shot window. */
++#define PROFILE_OTHER_BEGIN() \
++    ((s_xf_stage_profile.start && !s_xf_stage_profile.done) ? raster_perf_now() : 0)
++#define PROFILE_OTHER_END(start, stage, count) do { \
++    if (start) { \
++        s_xf_stage_profile.stage += raster_perf_now() - (start); \
++        s_xf_stage_profile.count++; \
++    } \
++} while (0)
++
+ static void xf_stage_profile_end(uint64_t begin, uint64_t vertex_end,
+                                 uint64_t primitive_begin, uint32_t vertices,
+                                 const char *draw_path)
+@@ -3978,7 +3991,9 @@
+     fprintf(stderr, "[PB-STAGE-PROFILE] tick_start_ms=%llu tick_end_ms=%llu "
+             "draws=%llu vertices=%llu cpu_draws=%llu vulkan_draws=%llu failed=%llu "
+             "program_wall_ms=%.3f vertex_ms=%.3f primitive_cpu_wall_ms=%.3f "
+-            "setup_or_fastpath_ms=%.3f\n",
++            "setup_or_fastpath_ms=%.3f window_wall_ms=%.3f "
++            "fixed_draws=%llu fixed_wall_ms=%.3f clears=%llu clear_wall_ms=%.3f "
++            "notifications=%llu notify_wall_ms=%.3f\n",
+             (unsigned long long)s_xf_stage_profile.start_ms,
+             (unsigned long long)GetTickCount64(),
+             (unsigned long long)s_xf_stage_profile.draws,
+@@ -3990,7 +4005,14 @@
+             (double)s_xf_stage_profile.vertex * ms_per_tick,
+             (double)s_xf_stage_profile.primitive * ms_per_tick,
+             (double)(s_xf_stage_profile.total - s_xf_stage_profile.vertex
+-                     - s_xf_stage_profile.primitive) * ms_per_tick);
++                     - s_xf_stage_profile.primitive) * ms_per_tick,
++            (double)(end - s_xf_stage_profile.start) * ms_per_tick,
++            (unsigned long long)s_xf_stage_profile.fixed_draws,
++            (double)s_xf_stage_profile.fixed * ms_per_tick,
++            (unsigned long long)s_xf_stage_profile.clears,
++            (double)s_xf_stage_profile.clear * ms_per_tick,
++            (unsigned long long)s_xf_stage_profile.notifications,
++            (double)s_xf_stage_profile.notify * ms_per_tick);
+     fflush(stderr);
+ }
+ #endif
+@@ -4257,20 +4279,11 @@
+ #endif
+ }
+ 
+-static void raster_batch(void)
++static void raster_batch_fixed(void)
+ {
+     uint32_t i;
+     uint32_t before = s_gpu.tris_drawn;
+ 
+-    if (s_gpu.idx_count < minimum_batch_vertices())
+-        return;
+-    static int no_vsh = -1;
+-    if (no_vsh < 0)
+-        no_vsh = getenv("RECOMP_NO_VSH") != NULL;
+-    if ((s_gpu.xf_mode & 3) == 2 && !no_vsh) {
+-        raster_batch_program();
+-        return;
+-    }
+     s_logo_depth_zero_valid = logo_depth_zero_survives_cpu_draw();
+     s_logo_depth_cleared = 0;
+     if (!batch_is_screen_space()) {
+@@ -4350,6 +4363,30 @@
+         s_drawn_dumps++;
+         dump_surface_bmp();
+     }
++}
++
++static void raster_batch(void)
++{
++    static int no_vsh = -1;
++#if defined(_WIN32)
++    uint64_t fixed_begin;
++#endif
++
++    if (s_gpu.idx_count < minimum_batch_vertices())
++        return;
++    if (no_vsh < 0)
++        no_vsh = getenv("RECOMP_NO_VSH") != NULL;
++    if ((s_gpu.xf_mode & 3) == 2 && !no_vsh) {
++        raster_batch_program();
++        return;
++    }
++#if defined(_WIN32)
++    fixed_begin = PROFILE_OTHER_BEGIN();
++#endif
++    raster_batch_fixed();
++#if defined(_WIN32)
++    PROFILE_OTHER_END(fixed_begin, fixed, fixed_draws);
++#endif
+ }
+ 
+ /* What a batch actually contains. Before anything can be rasterised, the
+@@ -5022,7 +5059,13 @@
+             }
+         }
+         if (param != 0) {
++#if defined(_WIN32)
++            uint64_t notify_begin = PROFILE_OTHER_BEGIN();
++#endif
+             nv2a_pgraph_notify(subch, method, param);
++#if defined(_WIN32)
++            PROFILE_OTHER_END(notify_begin, notify, notifications);
++#endif
+         }
+         return;
+     }
+@@ -5306,7 +5349,10 @@
+     case NV097_SET_BLEND_FUNC_DFACTOR:
+         s_gpu.blend_dfactor = param;
+         break;
+-    case NV097_CLEAR_SURFACE:
++    case NV097_CLEAR_SURFACE: {
++#if defined(_WIN32)
++        uint64_t clear_begin = PROFILE_OTHER_BEGIN();
++#endif
+         s_logo_depth_zero_valid = 0;
+         s_logo_depth_cleared = (param & 0x01) != 0;
+         s_logo_depth_clear_offset = s_gpu.zeta_offset;
+@@ -5317,7 +5363,11 @@
+         clear_surface(param);
+         if (param & 0x01)                         /* Z */
+             zbuf_clear();
+-        break;
++#if defined(_WIN32)
++        PROFILE_OTHER_END(clear_begin, clear, clears);
++#endif
++        break;
++    }
+ 
+     case NV097_SET_BEGIN_END:
+         if (param) {
