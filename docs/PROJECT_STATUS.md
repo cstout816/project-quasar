@@ -2,6 +2,10 @@
 
 ## Current checkpoint
 
+At 640×480 the running Mission 00 cockpit measured **2.87 FPS** again, with a **343 ms** median frame interval. A synchronized sample attributed 59% of elapsed time to programmable draws, including 42% in CPU primitive processing and 18% in vertex work. The sample covered rendering from the running cockpit with the original controls and an active mission clock.
+
+A direct 32-bit color write shortened an eight-worker software rendering fixture from **362 ms to 278 ms**. The pixel, color-mask, blending and line checks passed. The live performance gain remains unverified. **Stable 30 FPS and both required mission completions are open.**
+
 The Windows AOT candidate completed the original engine startup from the saved-pilot route. The VT responds to gear selection, acceleration and steering. The running cockpit shows terrain and an advancing mission clock, and braking brings the VT to a stop. Earlier 640×480 cockpit tests measured **2.27–2.33 FPS**.
 
 Two local XboxRecomp patches reduce work in programmable vertex rendering. The interpreter reads only the operands used by each instruction, and the draw fetches only the vertex attributes the active program reads. The interpreter passed 2,048 exact output comparisons. Fixed-function and programmable render tests each checked 65,536 pixels with zero mismatches. The patches await an incremental game build and a live frame-rate comparison.

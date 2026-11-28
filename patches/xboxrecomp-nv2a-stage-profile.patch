@@ -1,0 +1,141 @@
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -3907,6 +3907,94 @@
+     return 1;
+ }
+ 
++#if defined(_WIN32)
++static struct {
++    uint64_t start, start_ms, frequency;
++    uint64_t total, vertex, primitive;
++    uint64_t draws, vertices, cpu_draws, vulkan_draws, failed_draws;
++    int done;
++} s_xf_stage_profile;
++
++/* A single bounded window. Poll the opt-in file at most ten times a second
++ * until the route driver reaches the requested in-game stage. */
++static uint64_t xf_stage_profile_begin(void)
++{
++    static int configured;
++    static const char *marker;
++    static uint64_t next_check;
++    LARGE_INTEGER frequency;
++    uint64_t clock_ms;
++    DWORD attributes;
++
++    if (!configured) {
++        marker = getenv("RECOMP_PB_STAGE_PROFILE");
++        configured = 1;
++    }
++    if (!marker || !*marker || s_xf_stage_profile.done)
++        return 0;
++    if (s_xf_stage_profile.start)
++        return raster_perf_now();
++
++    clock_ms = GetTickCount64();
++    if (clock_ms < next_check)
++        return 0;
++    next_check = clock_ms + 100;
++    attributes = GetFileAttributesA(marker);
++    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY))
++        return 0;
++    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) {
++        s_xf_stage_profile.done = 1;
++        return 0;
++    }
++    s_xf_stage_profile.frequency = (uint64_t)frequency.QuadPart;
++    s_xf_stage_profile.start_ms = clock_ms;
++    s_xf_stage_profile.start = raster_perf_now();
++    return s_xf_stage_profile.start;
++}
++
++static void xf_stage_profile_end(uint64_t begin, uint64_t vertex_end,
++                                uint64_t primitive_begin, uint32_t vertices,
++                                const char *draw_path)
++{
++    uint64_t end = raster_perf_now();
++    double ms_per_tick = 1000.0 / (double)s_xf_stage_profile.frequency;
++
++    s_xf_stage_profile.draws++;
++    s_xf_stage_profile.vertices += vertices;
++    s_xf_stage_profile.total += end - begin;
++    s_xf_stage_profile.vertex += (vertex_end ? vertex_end : end) - begin;
++    if (primitive_begin) {
++        s_xf_stage_profile.cpu_draws++;
++        s_xf_stage_profile.primitive += end - primitive_begin;
++    } else if (strncmp(draw_path, "vulkan-", 7) == 0) {
++        s_xf_stage_profile.vulkan_draws++;
++    }
++    if (!vertex_end)
++        s_xf_stage_profile.failed_draws++;
++    if (end - s_xf_stage_profile.start < s_xf_stage_profile.frequency * 5)
++        return;
++
++    s_xf_stage_profile.done = 1;
++    fprintf(stderr, "[PB-STAGE-PROFILE] tick_start_ms=%llu tick_end_ms=%llu "
++            "draws=%llu vertices=%llu cpu_draws=%llu vulkan_draws=%llu failed=%llu "
++            "program_wall_ms=%.3f vertex_ms=%.3f primitive_cpu_wall_ms=%.3f "
++            "setup_or_fastpath_ms=%.3f\n",
++            (unsigned long long)s_xf_stage_profile.start_ms,
++            (unsigned long long)GetTickCount64(),
++            (unsigned long long)s_xf_stage_profile.draws,
++            (unsigned long long)s_xf_stage_profile.vertices,
++            (unsigned long long)s_xf_stage_profile.cpu_draws,
++            (unsigned long long)s_xf_stage_profile.vulkan_draws,
++            (unsigned long long)s_xf_stage_profile.failed_draws,
++            (double)s_xf_stage_profile.total * ms_per_tick,
++            (double)s_xf_stage_profile.vertex * ms_per_tick,
++            (double)s_xf_stage_profile.primitive * ms_per_tick,
++            (double)(s_xf_stage_profile.total - s_xf_stage_profile.vertex
++                     - s_xf_stage_profile.primitive) * ms_per_tick);
++    fflush(stderr);
++}
++#endif
++
+ static void raster_batch_program(void)
+ {
+     uint32_t i, n = s_gpu.idx_count;
+@@ -3915,13 +4003,20 @@
+ #if defined(_WIN32)
+     LARGE_INTEGER timing_start = { 0 };
+     static unsigned timing_records;
+-    int timing = getenv("RECOMP_PB_TIMING") != NULL;
++    static int timing = -1;
++    uint64_t profile_begin = xf_stage_profile_begin();
++    uint64_t profile_vertex_end = 0, profile_primitive_begin = 0;
++    if (timing < 0)
++        timing = getenv("RECOMP_PB_TIMING") != NULL;
+     if (timing)
+         QueryPerformanceCounter(&timing_start);
+ #endif
+ 
+ #if defined(_WIN32)
+ #define REPORT_BATCH_TIME(path_name) do { \
++    if (profile_begin) \
++        xf_stage_profile_end(profile_begin, profile_vertex_end, \
++                             profile_primitive_begin, n, path_name); \
+     if (timing) { \
+         LARGE_INTEGER timing_end, timing_frequency; \
+         QueryPerformanceCounter(&timing_end); \
+@@ -4006,6 +4101,10 @@
+ #endif
+             return;                                    /* no program loaded */
+         }
++#if defined(_WIN32)
++    if (profile_begin)
++        profile_vertex_end = raster_perf_now();
++#endif
+     s_gpu.batches_program++;
+     s_gpu.verts_program += n;
+     if (s_gpu.blend_enable) {
+@@ -4101,6 +4200,10 @@
+     s_logo_depth_zero_valid = logo_depth_zero_survives_cpu_draw();
+     s_logo_depth_cleared = 0;
+ 
++#if defined(_WIN32)
++    if (profile_begin)
++        profile_primitive_begin = raster_perf_now();
++#endif
+     switch (s_gpu.prim) {
+     case NV_PRIM_LINES:
+         for (i = 0; i + 1 < n; i += 2)

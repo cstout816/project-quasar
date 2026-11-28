@@ -191,10 +191,51 @@ static int check_program_lines(void)
     return 0;
 }
 
+static void draw_quads(uint32_t n)
+{
+    uint32_t start;
+    m(0x17FC, 5);
+    for (start = 0; start < n; start += 240)
+        m(0x1810, ((n - start > 240 ? 240 : n - start) - 1) << 24 | start);
+    m(0x17FC, 0);
+}
+
+static int check_program_color_stores(uint32_t n)
+{
+    uint32_t full[W * H], got;
+    unsigned i;
+    memcpy(full, s_mem + COLOR_AT, sizeof full);
+    memset(s_mem + COLOR_AT, 0, sizeof full);
+    m(0x0358, 0x00010001u); /* Red and blue only. */
+    draw_quads(n);
+    for (i = 0; i < W * H; ++i) {
+        memcpy(&got, s_mem + COLOR_AT + 4u * i, 4);
+        if (got != (full[i] & 0x00FF00FFu)) {
+            printf("Color mask at %u: %08X vs %08X\n", i, got, full[i]);
+            return 0;
+        }
+    }
+
+    /* Source ZERO plus destination ONE must preserve every existing channel. */
+    memcpy(s_mem + COLOR_AT, full, sizeof full);
+    m(0x0358, 0x01010101u);
+    m(0x0344, 0);
+    m(0x0348, 1);
+    m(0x0304, 1);
+    draw_quads(n);
+    m(0x0304, 0);
+    if (memcmp(full, s_mem + COLOR_AT, sizeof full) != 0) {
+        puts("Destination-preserving blend changed programmable color");
+        return 0;
+    }
+    puts("Programmable partial color and destination-preserving blend matched every pixel");
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
-    uint32_t n = 0, start;
+    uint32_t n = 0;
     const char *repeat_env = getenv("RECOMP_RASTER_TEST_REPEATS");
     int repeats = repeat_env ? atoi(repeat_env) : 1;
     int i, x, y, bad = 0, drawn = 0;
@@ -253,12 +294,8 @@ int main(int argc, char **argv)
     m(0x172C, DIFF_AT); m(0x176C, 0 | (4 << 4) | (4 << 8));        /* attr 3: D3DCOLOR */
 
     /* Repeat the same batch for optional worker-count timing comparisons. */
-    for (i = 0; i < repeats; i++) {
-        m(0x17FC, 5);                        /* BEGIN_END: triangles */
-        for (start = 0; start < n; start += 240)
-            m(0x1810, ((n - start > 240 ? 240 : n - start) - 1) << 24 | start);
-        m(0x17FC, 0);
-    }
+    for (i = 0; i < repeats; i++)
+        draw_quads(n);
 
     for (y = 0; y < H; y++) {
         for (x = 0; x < W; x++) {
@@ -283,6 +320,8 @@ int main(int argc, char **argv)
         printf("FAIL\n");
         return 1;
     }
+    if (program && !check_program_color_stores(n))
+        return 1;
     printf("PASS\n");
     return 0;
 }
