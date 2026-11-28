@@ -2,9 +2,9 @@
 
 ## Current checkpoint
 
-At 640×480 the running Mission 00 cockpit measured **2.87 FPS** again, with a **343 ms** median frame interval. A synchronized sample attributed 59% of elapsed time to programmable draws, including 42% in CPU primitive processing and 18% in vertex work. The sample covered rendering from the running cockpit with the original controls and an active mission clock.
+The running Mission 00 cockpit delivered **2.87 FPS at 640×480** in two matched 15-second samples, with median frame intervals of **343 and 342 ms**. Both launches reached the mission through the original engine-start controls and displayed the instruments, terrain and advancing mission clock.
 
-A direct 32-bit color write shortened an eight-worker software rendering fixture from **362 ms to 278 ms**. The pixel, color-mask, blending and line checks passed. The live performance gain remains unverified. **Stable 30 FPS and both required mission completions are open.**
+The synchronized profiles placed about **59%** of elapsed time inside programmable draws and about **42%** in CPU primitive processing and waits. A direct color-write experiment passed renderer checks and cut a synthetic fixture from **362 ms to 278 ms**, but the running game gained less than 1% in median frame time. The change was removed. The measurements point to primitive processing and the work outside programmable draws as the areas still to investigate. **Stable 30 FPS and both required mission completions remain open.**
 
 The Windows AOT candidate completed the original engine startup from the saved-pilot route. The VT responds to gear selection, acceleration and steering. The running cockpit shows terrain and an advancing mission clock, and braking brings the VT to a stop. Earlier 640×480 cockpit tests measured **2.27–2.33 FPS**.
 
