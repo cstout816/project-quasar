@@ -1,0 +1,55 @@
+--- a/src/usb/usb_gamepad.c
++++ b/src/usb/usb_gamepad.c
+@@ -752,6 +752,8 @@
+     uint8_t standard[20];
+     int32_t axis;
+     uint16_t unsigned_axis;
++    int camera_adjust;
++    const uint8_t *sight;
+ 
+     if (report_trace < 0)
+         report_trace = getenv("RECOMP_USB_REPORT_TRACE") != NULL;
+@@ -778,30 +780,26 @@
+     if (standard[4]) out[2] |= 0x01u; /* A -> RightJoyMainWeapon */
+     if (standard[5]) out[2] |= 0x02u; /* B -> RightJoyFire */
+     if (standard[6]) out[2] |= 0x04u; /* X -> RightJoyLockOn */
+-    /* Aiming lever from the right stick; rotation and sight-change axes from
+-     * the left stick. This fallback is intentionally partial: it does not
+-     * replace a native Steel Battalion controller or a complete remapper. */
+-    axis = (int16_t)((uint16_t)standard[16]
+-                     | ((uint16_t)standard[17] << 8));
++    /* Right Bumper gives Sight Change its own stick without affecting
++     * the rotation lever. Keep the existing left-stick menu navigation. */
++    camera_adjust = standard[4 + XBOX_BUTTON_WHITE] != 0;
++    sight = &standard[camera_adjust ? 16 : 12];
++    axis = camera_adjust ? 0 : (int16_t)((uint16_t)standard[16]
++                                        | ((uint16_t)standard[17] << 8));
+     unsigned_axis = (uint16_t)(axis + 32768);
+     out[8] = (uint8_t)unsigned_axis; out[9] = (uint8_t)(unsigned_axis >> 8);
+-    axis = (int16_t)((uint16_t)standard[18]
+-                     | ((uint16_t)standard[19] << 8));
++    axis = camera_adjust ? 0 : (int16_t)((uint16_t)standard[18]
++                                        | ((uint16_t)standard[19] << 8));
+     axis = 32768 - axis;
+     if (axis > 65535) axis = 65535;
+     unsigned_axis = (uint16_t)axis;
+     out[10] = (uint8_t)unsigned_axis; out[11] = (uint8_t)(unsigned_axis >> 8);
+     out[12] = standard[12]; out[13] = standard[13];
+-    /* The Steel Battalion report separates SightChangeX and SightChangeY.
+-     * Keep the host left stick's X axis in X (also used for the rotation
+-     * lever above), and put its Y axis in Y. XInput is positive-up while the
+-     * Steel Battalion report is positive-down for this field. */
+-    axis = (int16_t)((uint16_t)standard[12]
+-                     | ((uint16_t)standard[13] << 8));
+-    out[14] = (uint8_t)axis; out[15] = (uint8_t)((uint16_t)axis >> 8);
+-    axis = -(int16_t)((uint16_t)standard[14]
+-                      | ((uint16_t)standard[15] << 8));
+-    out[16] = (uint8_t)axis; out[17] = (uint8_t)((uint16_t)axis >> 8);
++    out[14] = sight[0]; out[15] = sight[1];
++    /* The original decoder stores the low byte of (65535 - raw_y) >> 8.
++     * Encoding its signed axis in the high byte makes centered input exact. */
++    out[16] = 0xFF;
++    out[17] = (uint8_t)~sight[3];
+     steel_battalion_panel(pad, standard, out);
+     return 26;
+ }

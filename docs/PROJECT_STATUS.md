@@ -2,11 +2,13 @@
 
 ## Current checkpoint
 
-The current Windows AOT candidate repeatedly completed the original engine startup from the saved-pilot route. The VT responds to first gear, acceleration and steering, and the running cockpit shows terrain and an advancing mission clock. Braking brought the VT to a stop, and a straight departure kept the main view readable. In a contact test, the mapped main weapon fired, ammunition dropped from 20 to 19, and the original reload indicator appeared. At 640×480, the running cockpit tests measured **2.27–2.33 FPS**. Player lock-on, hits, the 30 FPS target, mission completion and saved progression still need verification.
+The Windows AOT candidate completed the original engine startup from the saved-pilot route. The VT responds to gear selection, acceleration and steering. The running cockpit shows terrain and an advancing mission clock, and braking brings the VT to a stop. Earlier 640×480 cockpit tests measured **2.27–2.33 FPS**.
 
 Two local XboxRecomp patches reduce work in programmable vertex rendering. The interpreter reads only the operands used by each instruction, and the draw fetches only the vertex attributes the active program reads. The interpreter passed 2,048 exact output comparisons. Fixed-function and programmable render tests each checked 65,536 pixels with zero mismatches. The patches await an incremental game build and a live frame-rate comparison.
 
 On the retained game build, the original controls selected second gear and reached 38 km/h. The cockpit stayed readable and displayed the incoming-fire warning. A target lock still needs verification. A renderer test reproduced missing programmable line draws. The corrected CPU path passes the line list, strip and loop tests, including two-vertex inline and immediate submissions. An updated game build is needed to validate the targeting display.
+
+The updated AOT build restored the aiming display and targeting boxes. It passed the saved-pilot route and verified Right Stick click to recenter, Right Bumper plus the right stick to pan the view independently, and keypad Plus to zoom. The targeter stayed on a contact after the mapped lock input, and a main-weapon shot reduced ammunition from 20 to 19. A confirmed hit, mission results and saved progression still need testing. The running cockpit measured **2.40 FPS at 640×480** on this build.
 
 A native stack sample from the live cockpit found repeated diagnostic-setting lookups in the rasterizer. The settings are now read once at startup. The executor fixture matched all 56,993 covered pixels and preserved the infinite-W texture check in its normal and three diagnostic modes. A 640×480 cold-cockpit sample on the new build measured 1.67 FPS, with a median interval of 601 ms. The 30 FPS target and graphics readability remain open.
 

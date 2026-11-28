@@ -1,0 +1,33 @@
+--- a/src/video/fb_vulkan_present.c
++++ b/src/video/fb_vulkan_present.c
+@@ -1041,7 +1041,7 @@
+     VkDeviceSize vertex_bytes, texture_bytes;
+     uint32_t memory_type;
+     float extent[4];
+-    int submitted = 0, ok = 0;
++    int pending = 0, ok = 0;
+ 
+     if (!s_vp.ready || !s_vp.raster_pipeline_ready || !surface || !vertices
+         || !rgba || !vertex_count || vertex_count % 3
+@@ -1299,18 +1299,19 @@
+         vp_error("submitting NV2A draw", result);
+         goto done;
+     }
+-    submitted = 1;
++    pending = 1;
+     result = vkQueueWaitIdle(s_vp.graphics_queue);
+     if (result != VK_SUCCESS) {
+         vp_error("waiting for NV2A draw", result);
+         goto done;
+     }
++    pending = 0;
+     memcpy(surface, s_vp.raster_staging_mapped, (size_t)pitch * height);
+     s_vp.guest_image_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+     ok = 1;
+ 
+ done:
+-    if (submitted)
++    if (pending)
+         vkQueueWaitIdle(s_vp.graphics_queue);
+     if (command)
+         vkFreeCommandBuffers(s_vp.device, s_vp.command_pool, 1, &command);

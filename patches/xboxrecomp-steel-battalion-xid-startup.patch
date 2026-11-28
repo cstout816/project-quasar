@@ -1,0 +1,76 @@
+diff --git a/src/usb/usb_gamepad.c b/src/usb/usb_gamepad.c
+--- a/src/usb/usb_gamepad.c
++++ b/src/usb/usb_gamepad.c
+@@ -690,6 +690,61 @@
+     return 20;
+ }
+ 
++/* Send the original XID startup fields using the existing host input path.
++ * Report layout reference: https://xboxdevwiki.net/XID#Controller_to_Xbox_3 */
++static void steel_battalion_panel(int pad, const uint8_t standard[20],
++                                uint8_t out[26])
++{
++    static int gear[USB_GAMEPAD_MAX];
++    static uint8_t previous_shift[USB_GAMEPAD_MAX];
++    static uint8_t switches, previous_keys;
++    static int keyboard = -1;
++    extern int xbox_FramebufferKeyDown(int vk);
++
++    if (standard[4 + XBOX_BUTTON_Y])
++        out[2] |= 0x10; /* Cockpit Hatch */
++    if (standard[4 + XBOX_BUTTON_BLACK])
++        out[2] |= 0x20; /* Ignition */
++    if (standard[2] & XBOX_GAMEPAD_RIGHT_THUMB)
++        out[6] |= 0x02; /* Sight Change stick press */
++    out[20] = out[21] = standard[4 + XBOX_BUTTON_LTRIGGER];
++    out[22] = out[23] = standard[4 + XBOX_BUTTON_RTRIGGER];
++    out[25] = 0xFF; /* neutral */
++    if ((unsigned)pad < USB_GAMEPAD_MAX) {
++        uint8_t shift = standard[2] & (XBOX_GAMEPAD_DPAD_UP | XBOX_GAMEPAD_DPAD_DOWN);
++        uint8_t pressed = shift & (uint8_t)~previous_shift[pad];
++        if (pressed == XBOX_GAMEPAD_DPAD_UP && gear[pad] < 5)
++            ++gear[pad];
++        if (pressed == XBOX_GAMEPAD_DPAD_DOWN && gear[pad] > -1)
++            --gear[pad];
++        previous_shift[pad] = shift;
++        out[25] = (uint8_t)(gear[pad] <= 0 ? gear[pad] - 1 : gear[pad]);
++    }
++    if (pad != 0)
++        return;
++    if (keyboard < 0) {
++        const char *setting = getenv("RECOMP_KEYBOARD");
++        keyboard = setting && *setting && *setting != '0';
++    }
++    if (keyboard) {
++        static const char keys[] = "67890";
++        uint8_t held = 0;
++        for (unsigned i = 0; i < sizeof(keys) - 1; ++i)
++            if (xbox_FramebufferKeyDown(keys[i]))
++                held |= (uint8_t)(0x04u << i);
++        switches ^= held & (uint8_t)~previous_keys;
++        previous_keys = held;
++        out[6] |= switches;
++#ifdef _WIN32
++        /* Momentary Main Monitor Zoom buttons in the original XID report. */
++        if (xbox_FramebufferKeyDown(VK_OEM_PLUS) || xbox_FramebufferKeyDown(VK_ADD))
++            out[3] |= 0x08;
++        if (xbox_FramebufferKeyDown(VK_OEM_MINUS) || xbox_FramebufferKeyDown(VK_SUBTRACT))
++            out[3] |= 0x10;
++#endif
++    }
++}
++
+ int usb_gamepad_report(int pad, uint8_t *out, int max)
+ {
+     static int report_trace = -1;
+@@ -747,9 +802,6 @@
+     axis = -(int16_t)((uint16_t)standard[14]
+                       | ((uint16_t)standard[15] << 8));
+     out[16] = (uint8_t)axis; out[17] = (uint8_t)((uint16_t)axis >> 8);
+-    out[18] = 0; out[19] = 0; out[20] = 0; /* pedals */
+-    out[21] = 0; out[22] = 0; out[23] = 0; /* pedals */
+-    out[24] = 0; /* tuner */
+-    out[25] = 0xFF; /* neutral gear */
++    steel_battalion_panel(pad, standard, out);
+     return 26;
+ }
