@@ -10,6 +10,8 @@ On the retained game build, the original controls selected second gear and reach
 
 The updated AOT build restored the aiming display and targeting boxes. It passed the saved-pilot route and verified Right Stick click to recenter, Right Bumper plus the right stick to pan the view independently, and keypad Plus to zoom. The targeter stayed on a contact after the mapped lock input, and a main-weapon shot reduced ammunition from 20 to 19. A confirmed hit, mission results and saved progression still need testing. The running cockpit measured **2.40 FPS at 640×480** on this build.
 
+On the same executable at 640×480, increasing software raster workers from four to eight raised the 15-second cockpit measurement from **2.40 to 2.87 FPS** and reduced median frame time from **403 to 340 ms** on the Ryzen 7 5700X3D test machine. The open-scene sample measured 2.70 FPS. Stable 30 FPS remains a development target.
+
 A native stack sample from the live cockpit found repeated diagnostic-setting lookups in the rasterizer. The settings are now read once at startup. The executor fixture matched all 56,993 covered pixels and preserved the infinite-W texture check in its normal and three diagnostic modes. A 640×480 cold-cockpit sample on the new build measured 1.67 FPS, with a median interval of 601 ms. The 30 FPS target and graphics readability remain open.
 
 Texture-trace setup now happens once at startup. A synthetic 200-quad test using the actual software rasterizer measured a median of 193 ms after the change, compared with 484 ms before. The next 640×480 sample measured 2.54 FPS in the cold cockpit and 1.64 FPS on the running HUD.
