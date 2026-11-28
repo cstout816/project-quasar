@@ -28,7 +28,7 @@ The original Xbox x86 code is translated ahead of time into a Windows executable
 ## Your hangar on Windows
 
 <div align="center">
-  <a href="docs/media/launcher-play.png"><img src="docs/media/launcher-play.png" alt="Project Quasar launcher Play screen with game-file setup, runtime status and a Vertical Tank schematic" width="960" /></a>
+  <a href="docs/media/launcher-play.png"><img src="docs/media/launcher-play.png" alt="Project Quasar Play screen showing readiness, game files, game build and controller setup" width="960" /></a>
   <br />
   <sub>Actual launcher capture from the local UI fixture. “Ready to play” and version 1.2.0 refer to a synthetic test runtime.</sub>
 </div>

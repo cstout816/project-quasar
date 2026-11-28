@@ -2,7 +2,7 @@
 
 `quasar-banner.svg` is an original vector banner created for this repository. It contains no game artwork or extracted assets.
 
-The launcher PNGs are unedited local WinForms UI captures copied from `launcher/artifacts/cockpit-revision/screenshots/` on November 28, 2026:
+The launcher PNGs are unedited local WinForms UI captures copied from `launcher/artifacts/launcher-polish/after/` on November 28, 2026:
 
 | Published file | Source capture |
 | --- | --- |
