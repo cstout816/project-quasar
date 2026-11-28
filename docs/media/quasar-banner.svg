@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-labelledby="title desc">
+  <title id="title">Project Quasar</title>
+  <desc id="desc">Steel Battalion preservation for Windows. Return to the cockpit. Amber orbital mark on a dark cockpit panel.</desc>
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M40 0H0V40" fill="none" stroke="#34434a" stroke-width="1"/></pattern>
+    <linearGradient id="shade"><stop stop-color="#182229"/><stop offset="1" stop-color="#0e151b"/></linearGradient>
+  </defs>
+  <rect width="1280" height="360" rx="16" fill="url(#shade)"/>
+  <rect x="800" width="480" height="360" fill="url(#grid)" opacity=".45"/>
+  <path d="M0 334H1280" stroke="#dca653" stroke-width="3"/>
+  <path d="M48 52h30m-30 0v30M1232 52h-30m30 0v30M48 306h30m-30 0v-30M1232 306h-30m30 0v-30" fill="none" stroke="#dca653" stroke-width="2"/>
+  <g font-family="Segoe UI,Arial,sans-serif">
+    <text x="88" y="86" font-size="15" letter-spacing="5" fill="#dca653">STEEL BATTALION / WINDOWS PRESERVATION</text>
+    <text x="82" y="169" font-size="68" font-weight="700" letter-spacing="2" fill="#edf2ef">PROJECT QUASAR</text>
+    <text x="88" y="222" font-size="28" fill="#b4c8ce">Return to the cockpit.</text>
+    <text x="88" y="286" font-size="13" letter-spacing="2" fill="#a7ba98">ORIGINAL CAMPAIGN · ORIGINAL CONTROLLER · STATIC RECOMPILATION</text>
+  </g>
+  <g transform="translate(1080 174)" fill="none">
+    <circle r="102" stroke="#627780" opacity=".5"/>
+    <circle r="80" stroke="#dca653" stroke-width="3"/>
+    <ellipse rx="112" ry="36" transform="rotate(-38)" stroke="#a7ba98" stroke-width="2"/>
+    <path d="M-19-18a26 26 0 1 0 33 43L56 62" stroke="#efb963" stroke-width="12" stroke-linecap="round"/>
+    <circle r="8" fill="#efb963" stroke="none"/>
+    <path d="M0-122v14M0 108v14M-122 0h14M108 0h14" stroke="#dca653" stroke-width="2"/>
+  </g>
+</svg>

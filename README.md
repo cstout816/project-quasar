@@ -1,91 +1,116 @@
 <div align="center">
 
-# Project Quasar
+<img src="docs/media/quasar-banner.svg" alt="Project Quasar. Steel Battalion preservation for Windows. Return to the cockpit." width="100%" />
 
-**A community preservation project bringing the original Xbox Steel Battalion to Windows through static recompilation**
+**The original Steel Battalion. A native Windows future.**
 
-### Experimental development · No playable build yet
+A community preservation project bringing the 2002 Xbox classic to PC through static recompilation.
 
-[Can I play it?](docs/PLAYER_GUIDE.md) · [Project progress](docs/PROJECT_STATUS.md) · [Community and controller plans](docs/community-compatibility-preservation.md)
+![Status: experimental](https://img.shields.io/badge/STATUS-EXPERIMENTAL-dca653?style=flat-square)
+![Platform: Windows x64](https://img.shields.io/badge/PLATFORM-WINDOWS_x64-8fbac8?style=flat-square)
+![Method: static recompilation](https://img.shields.io/badge/METHOD-STATIC_RECOMPILATION-a7ba98?style=flat-square)
+
+[Player guide](docs/PLAYER_GUIDE.md) · [Launcher](docs/LAUNCHER.md) · [Progress](docs/PROJECT_STATUS.md) · [Controller plans](docs/community-compatibility-preservation.md) · [Contribute](#help-bring-it-back)
 
 </div>
 
-> **For players.** The Windows build has reached Mission 00, started the vehicle, and driven using mapped controls. A new pilot also reloaded after restarting the game. Rendering and speed still prevent reliable play, and Mission 00 has yet to be completed. The Windows launcher can be built from source for setup and controller preview. A playable download and a launcher-compatible game runtime are pending. [Launcher guide](docs/LAUNCHER.md)
+> [!IMPORTANT]
+> **Experimental development. No playable release yet.** The Windows build reaches Mission 00, starts the VT and accepts driving and weapon inputs. Performance and rendering still prevent reliable play. A launcher-compatible game runtime is pending. The screenshots below demonstrate the launcher with test fixtures, not a released game build.
 
-## The game and its controller
+## Return to the cockpit
+
+Forty buttons. Twin sticks. Three pedals. A machine you have to learn to operate.
+
+*Steel Battalion* built its identity around the physical act of piloting a Vertical Tank. Project Quasar aims to preserve that experience on Windows, with the original controller as a central compatibility target and configurable alternatives for players without one.
+
+The original Xbox x86 code is translated ahead of time into a Windows executable using [XboxRecomp](https://github.com/sp00nznet/xboxrecomp). Compatibility code supplies the Xbox services the game expects. The goal is to keep the original campaign and its behavior intact, then establish reliable controls, rendering, sound and saves.
+
+## Your hangar on Windows
+
+<div align="center">
+  <a href="docs/media/launcher-play.png"><img src="docs/media/launcher-play.png" alt="Project Quasar launcher Play screen with game-file setup, runtime status and a Vertical Tank schematic" width="960" /></a>
+  <br />
+  <sub>Actual launcher capture from the local UI fixture. “Ready to play” and version 1.2.0 refer to a synthetic test runtime.</sub>
+</div>
 
 <table>
   <tr>
-    <td width="50%" align="center">
-      <a href="https://commons.wikimedia.org/wiki/File:Steel_Battalion_controllers.jpg"><img src="https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e7/Steel_Battalion_controllers.jpg/1280px-Steel_Battalion_controllers.jpg" alt="Original Steel Battalion controller and foot pedals" width="100%" /></a><br />
-      <sub>Original controller and pedals · Photo by John Tregoning · <a href="https://creativecommons.org/licenses/by/2.0/">CC BY 2.0</a></sub>
-    </td>
-    <td width="50%" align="center">
-      <a href="https://www.purexbox.com/games/xbox/steel_battalion"><img src="https://images.purexbox.com/screenshots/137992/large.jpg" alt="Gameplay screenshot from the original Xbox version of Steel Battalion" width="100%" /></a><br />
-      <sub>Original Xbox gameplay · <a href="https://www.purexbox.com/games/xbox/steel_battalion">Pure Xbox screenshot gallery</a></sub>
-    </td>
+    <td width="50%"><a href="docs/media/launcher-controls.png"><img src="docs/media/launcher-controls.png" alt="Controls screen with profiles, action bindings, calibration and live axis meters" width="100%" /></a></td>
+    <td width="50%"><a href="docs/media/launcher-display.png"><img src="docs/media/launcher-display.png" alt="Display screen for original presentation and runtime-supported graphics options" width="100%" /></a></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Make the cockpit yours</b><br /><sub>Profiles, searchable bindings, calibration and live input preview.</sub></td>
+    <td align="center"><b>Original presentation first</b><br /><sub>640×480 and 4:3, with options filtered to runtime capabilities.</sub></td>
   </tr>
 </table>
 
-These externally hosted images show the original hardware and game. They are not stored in this repository; image rights remain with their respective creators and publishers.
+### Launcher features
 
-## What this project is
+| Feature | What it does |
+| --- | --- |
+| Guided game setup | Validates your own supported disc image or extracted folder and helps locate moved files. |
+| Configurable controls | Profiles, alternate bindings, conflict detection, guided axis calibration and live response meters. |
+| Device recovery | Identifies missing devices and guides reassignment using an input from the intended device. |
+| Original-controller preview | Includes the Steel Battalion USB report path. Physical input, indicator lights and gameplay integration still require hardware verification. |
+| Display preferences | Starts with original 640×480 / 4:3 and exposes options supported by the selected runtime. |
+| Update and recovery system | Implements signed package checks, staged updates, rollback and incremental runtime patches. Production updates await a signed release. |
+| Separate player data | Keeps settings, profiles and launcher-managed saves outside the installation. Setup upgrades and uninstall preserve player data. |
+| Installer or portable use | Windows setup and ZIP packaging are available from source. Includes keyboard navigation and high-contrast fallback. |
 
-The goal is to translate the original Xbox version of *Steel Battalion* (2002) ahead of time into a Windows application and recreate the Xbox services it needs. This is called **static recompilation**. The project is not an emulator packaged under another name.
+**These are launcher capabilities.** Game-side profile consumption and the launch contract remain prerequisites for a supported runtime. See the [launcher guide](docs/LAUNCHER.md) for setup, source builds, testing and integration details.
 
-Two independent screen-gated new-pilot runs used the same native Windows AOT build. The game played the intro, loaded the world resource it needed, and removed the white loading fade through the original game logic. Both runs showed Hatch response and at least 60 seconds of continuing mission updates afterward. [Project status](docs/PROJECT_STATUS.md)
+## Where the game stands
 
-## Controller compatibility
+**Checkpoint: November 28, 2026.** Engineering progress is reported separately from verified playability.
 
-The original 40-button Steel Battalion controller and pedals are central compatibility targets, alongside keyboard, mouse, gamepad, HOTAS and custom controller profiles. Mission 00 has accepted Hatch, Ignition, all five startup switches, Start, first gear, acceleration and steering through mapped controls. Targeting and weapon effects still need verification. Physical controller adapters have yet to be tested in gameplay.
-
-## What you can do here
-
-- **Learn the current state:** read the [player guide](docs/PLAYER_GUIDE.md) and [project progress tracker](docs/PROJECT_STATUS.md).
-- **Follow the technical work:** see [research and architecture](docs/milestone-1-research.md) and the [audio DSP integration plan](docs/audio-dsp-integration-plan.md).
-- **Share community knowledge:** visit [Steel Battalion Online on Reddit](https://www.reddit.com/r/steelbattaliononline/) or the [community Discord](https://discord.gg/steelbattalion).
-
-When a tested release exists, players will need to provide their own legally obtained game copy. This repository will not include the ISO, XBE, extracted game code, textures, audio, or cinematics. A future launcher version may offer an option to add the game to Steam as a non-Steam shortcut.
-
-## Progress at a glance
-
-| Work area | Progress | Current result |
+| Area | Verified result | Still needed |
 | --- | --- | --- |
-| Overall project milestones | [#####---------------] 2/8 | Boot and compatibility remain active. See the [project status](docs/PROJECT_STATUS.md). |
-| Research and architecture | [####################] 3/3 | Approach and technical limits documented. |
-| XBE analysis and decompilation | [##########----------] 2/4 | XBE parsing and ahead-of-time translation output are available; per-function correctness and complete runtime dependencies are not yet verified. |
-| Initial code translation | [####################] 100% | Translation output exists; correctness is not established by output count. |
-| Windows build | [####################] 100% | A local build completes. |
-| Boot and compatibility | [################----] 4/5 | Campaign entry, mission loading, cockpit and a pilot reload have been demonstrated. Reliable play remains open. |
-| Mission loading | [####################] 1/1 | AOT ran the intro, loaded the required terrain, and reached the original cockpit. |
-| First mission frame | [####################] 1/1 | Two launches on the same reference build showed the cockpit and Hatch response. Graphics artifacts remain. |
-| Mission 00 completions | [--------------------] 0/2 | Requires two successful runs on one build, the original results, and confirmed saved progression after restart. |
-| Mission performance | [--------------------] 0/2 | Running samples measured 1.64 and 2.71 FPS. The 30 FPS playability target and the later 60 FPS target remain open. |
-| CPU raster throughput | [##########----------] 2/4 | The raster regression fixture and live CPU samples verified costs in diagnostics and pixel shading. Four workers remain the default. |
-| GPU scene rendering | [#####---------------] 1/4 | A narrow splash-render path is verified; general NV2A scene rendering, mission GPU use, and image parity remain unverified. |
-| Virtual controller input | [#############-------] 2/3 | Menus, startup and basic driving have been exercised. Target lock, weapon effects and physical hardware remain open. |
-| Guest DSP and audio | [█-------------------] 1/2 | r340 captured a `put_pixel` list-field write; r355 logged invalid list nodes but lacks writer/surface correlation. r356 did not reproduce. Audible output and a safe fix are unverified. |
-| Storage and incremental builds | [##################--] 3/4 | Latest targeted audit: candidate history 5.87 GiB and nested historical logs 4.49 GiB allocated; the protected ISO/extracted-data/save floor is 9.85 GiB. r522 recovered no space and added 1.76 MiB of evidence. No whole-workspace rescan was needed; warm build/test caches remain. See the [r522 cleanup manifest](analysis/current-cleanup-manifest-r522-20261031.md). |
-| Campaign, controller, launcher | — | Launcher setup and controller preview are available from source. Gameplay, runtime handoff to the game and physical controller verification are pending. |
+| Native execution | Local Windows AOT builds reach the original Mission 00 cockpit. | Reliable end-to-end campaign play. |
+| Startup and driving | Hatch, Ignition, five startup switches, Start, gears, throttle, steering and brake responded through mapped controls. | Broader gameplay and physical-controller validation. |
+| Camera and weapons | Pan, recenter and zoom responded. A target marker stayed on a contact after lock input; a main-weapon shot consumed ammunition and showed reload. | Confirmed hits, enemy defeat and completed objectives. |
+| Rendering | Running cockpit instruments, terrain, mission clock and targeting display are visible. | Remaining artifacts and full-scene GPU rendering. |
+| Performance | Two matched 640×480 running-cockpit samples measured about **2.87 FPS** on the test host. | Responsive, measured **30 FPS** as the immediate playability target. |
+| Saves | A newly created pilot reloaded after restarting. | Verified mission-win progression after restart. |
+| Mission 00 | Entry, startup and driving demonstrated. | **0 of 2 required completions** on one candidate, with genuine results and saved progression. |
+| Audio | Guest DSP and audio integration remain under investigation. | Verified audible output and reliable playback. |
 
-These bars describe engineering work, not playable features or campaign completion. See the [detailed tracker](docs/DEVELOPMENT_STATUS.md) for field-by-field evidence.
+General scene rasterization currently runs on CPU workers. GPU presentation and a narrow splash draw have been demonstrated; that does not establish GPU acceleration for the mission scene. The reported FPS is a local diagnostic measurement, not a hardware requirement or performance promise.
 
-## Who makes this?
+[Current project progress](docs/PROJECT_STATUS.md) · [Detailed development tracker](docs/DEVELOPMENT_STATUS.md)
 
-Most of the research, code, and documentation in this repository have been produced with **ChatGPT Codex**. GitHub maintainer and project contact: [@cstout816](https://github.com/cstout816). This is a community preservation effort; reported progress separates completed engineering work from game behavior that has actually been verified.
+## The road to a playable release
 
-## Code and third-party licenses
+1. **Make Mission 00 usable.** Resolve rendering defects and the frame-rate bottleneck while preserving original game behavior.
+2. **Prove completion and persistence.** Complete the original mission twice on one candidate and verify results and progression after restarting.
+3. **Connect the launcher to a supported runtime.** Validate game-data paths, saves, controls and presentation through the documented contract.
+4. **Expand compatibility.** Check the campaign mission by mission, including sound, cinematics, stability and original-controller hardware.
 
-XboxRecomp's core source is MIT-licensed. Its xemu-derived APU and NV2A register components remain LGPL-2.1-or-later. The corresponding license text and attribution notice are in [`LICENSES/`](LICENSES/). These notices cover software components, not Steel Battalion game files. Release packaging still requires a complete license review.
+Higher resolutions, accessibility improvements and future *Line of Contact* research are covered in the [community preservation plan](docs/community-compatibility-preservation.md). They are planned work, not current gameplay features.
 
-## Technical approach
+## Getting started
 
-The project uses [sp00nznet/xboxrecomp](https://github.com/sp00nznet/xboxrecomp) for ahead-of-time Xbox x86 translation; it does not use full-system emulation. The graphics work currently reproduces a narrow splash-logo draw, while general graphics, kernel, audio, filesystem, controller, and campaign compatibility still need work. See the [development tracker](docs/DEVELOPMENT_STATUS.md) for what has actually been verified.
+**Following as a player?** Start with the [player guide](docs/PLAYER_GUIDE.md). There is no playable game package to install yet. A future release will require your own legally obtained original Xbox game files.
 
-The work prioritizes campaign reliability and the original Steel Battalion controller before visual enhancements. See the [community compatibility and preservation plan](docs/community-compatibility-preservation.md) for planned controller support, campaign checks, accessibility, and future Line of Contact research.
+**Exploring the launcher?** The [launcher guide](docs/LAUNCHER.md#build-package-and-test) covers source builds and packaging. It uses Windows x64 and the .NET 10 Desktop Runtime; building requires the SDK. You can explore control setup without a game runtime.
 
-## Performance and hardware use
+**Working on the runtime?** Read the [architecture research](docs/milestone-1-research.md), [development tracker](docs/DEVELOPMENT_STATUS.md) and [diagnostic workflow](docs/DIAGNOSTIC_WORKFLOW.md). Game builds and replays use a durable safety gate and bounded evidence collection. Ordinary source work does not authorize a diagnostic run.
 
-The runtime uses CPU workers for general Xbox graphics rasterization. The RTX 4070 SUPER has been verified for presentation and a narrow splash draw. A running Mission 00 sample measured 2.71 FPS at 640×480. The pixel shading routine was active on the two hottest threads at capture. A usable mission view and the 30 FPS target remain the immediate goals.
+## Help bring it back
 
-This independent project is not affiliated with or endorsed by Capcom or Microsoft. Product names and trademarks belong to their respective owners. A Windows release will be considered only after compatibility work and license review.
+Useful contributions include original-controller and adapter documentation, campaign knowledge, reproducible compatibility reports, renderer work and Xbox runtime research. Include the candidate or launcher version, steps taken, expected result and actual result in bug reports. Review logs and screenshots for personal paths before sharing. Never attach proprietary game files or assets.
+
+- [Open an issue](https://github.com/cstout816/project-quasar/issues) for a focused bug report or technical proposal.
+- [Steel Battalion Online](https://www.reddit.com/r/steelbattaliononline/) and the [community Discord](https://discord.gg/steelbattalion) connect the wider community.
+- [Community compatibility priorities](docs/community-compatibility-preservation.md) explain the preservation goals and controller targets.
+
+## Credits and preservation
+
+Maintained by [Connor Stout / @cstout816](https://github.com/cstout816). Most research, code and documentation have been produced with **ChatGPT Codex**. Progress claims distinguish source changes and fixture results from behavior observed in the original game.
+
+Built on [sp00nznet/xboxrecomp](https://github.com/sp00nznet/xboxrecomp), with attribution for its MIT and xemu-derived LGPL-2.1-or-later components in [LICENSES](LICENSES/). Release packaging requires a complete license review. The [audio DSP integration plan](docs/audio-dsp-integration-plan.md) documents that part of the compatibility work.
+
+**Bring your own game.** This repository does not distribute the ISO, XBE, extracted game code, textures, audio or cinematics. Project Quasar is independent and is not affiliated with or endorsed by Capcom or Microsoft. Product names and trademarks belong to their respective owners.
+
+<div align="center">
+  <sub>Preserve the machine. Preserve the mission. Keep the cockpit alive.</sub>
+</div>
