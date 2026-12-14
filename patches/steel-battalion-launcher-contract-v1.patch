@@ -1,0 +1,755 @@
+diff --git a/src/main.c b/src/main.c
+index 3f8b7dd..c89453e 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -44,6 +44,17 @@
+ #include "nv2a_mmio_hook.h"
+ #include "nv2a_state.h"
+ #include "nv2a_depth_tiles.h"
++/* Compiled as part of main.c on purpose: the guarded warm build
++ * (tools/Build-ProducerTrace.ps1) drives MSBuild on the already generated
++ * project without re-running CMake, so a new source file listed only in
++ * CMakeLists.txt would leave these symbols unresolved there. Do not also
++ * add quasar_contract.c to GAME_SOURCES. */
++#include "quasar_contract.c"
++
++/* Launcher runtime contract (docs/LAUNCHER.md). Inactive unless the process
++ * was started with --quasar-contract; then it supplies the game, XBE and
++ * save paths instead of the compiled-in defaults and RECOMP_SAVE_DIR. */
++static QuasarContract g_quasar_contract;
+ 
+ /* Optional diagnostic hardware watchpoints for the recurring DirectSound
+  * intrusive-list corruption. This only observes writes to three guest words
+@@ -829,12 +840,35 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
+     (void)hPrevInstance;
+     (void)lpCmdLine;
+     (void)nCmdShow;
+-    g_nv2a_fault_trace_enabled = getenv("RECOMP_MMIO_TRACE") != NULL;
+ 
+     /* Unbuffered output for immediate visibility during debugging */
+     setvbuf(stdout, NULL, _IONBF, 0);
+     setvbuf(stderr, NULL, _IONBF, 0);
+ 
++    /* The launcher contract comes first: it decides every path below and,
++     * when present, installs the play profile before anything reads a
++     * RECOMP_* switch. Without --quasar-contract nothing changes. */
++    {
++        char contract_error[512];
++        if (quasar_contract_parse_process(&g_quasar_contract, contract_error,
++                                          sizeof(contract_error)) < 0) {
++            char message[640];
++            fprintf(stderr, "[QUASAR] launcher contract rejected: %s\n",
++                    contract_error);
++            snprintf(message, sizeof(message),
++                     "The launcher's startup arguments were rejected:\n\n%s",
++                     contract_error);
++            MessageBoxA(NULL, message, "Steel Battalion runtime",
++                        MB_ICONERROR);
++            return 2;
++        }
++        if (g_quasar_contract.active) {
++            quasar_contract_apply_play_profile();
++            quasar_contract_log(&g_quasar_contract);
++        }
++    }
++    g_nv2a_fault_trace_enabled = getenv("RECOMP_MMIO_TRACE") != NULL;
++
+     printf("=== YOUR_GAME_NAME - Static Recompilation ===\n");
+     printf("Loading XBE...\n");
+ 
+@@ -847,7 +881,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
+     AddVectoredExceptionHandler(1, veh_handler);
+ 
+     /* Step 1: Load XBE */
+-    if (!load_xbe(YOUR_GAME_XBE_PATH, &xbe_data, &xbe_size)) {
++    if (!load_xbe(g_quasar_contract.active ? g_quasar_contract.xbe_path
++                                           : YOUR_GAME_XBE_PATH,
++                  &xbe_data, &xbe_size)) {
+         MessageBoxA(NULL, "Failed to load default.xbe.\n"
+                     "Place the game files in the 'game' subdirectory.",
+                     "Recomp", MB_ICONERROR);
+@@ -934,8 +970,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
+     /* Step 4: Set game directory for file I/O path translation */
+     {
+         extern void xbox_path_init(const char *game_dir, const char *save_dir);
+-        const char *save_dir = getenv("RECOMP_SAVE_DIR");
+-        xbox_path_init(YOUR_GAME_DIR, save_dir && *save_dir ? save_dir : NULL);
++        if (g_quasar_contract.active) {
++            xbox_path_init(g_quasar_contract.game_dir,
++                           g_quasar_contract.save_dir);
++        } else {
++            const char *save_dir = getenv("RECOMP_SAVE_DIR");
++            xbox_path_init(YOUR_GAME_DIR,
++                           save_dir && *save_dir ? save_dir : NULL);
++        }
+     }
+ 
+     /* Step 5: Initialize kernel bridge (thunk table in Xbox memory) */
+@@ -1017,7 +1059,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
+ 
+ static BOOL load_xbe(const char *path, void **out_data, size_t *out_size)
+ {
+-    FILE *f = fopen(path, "rb");
++    /* Paths are UTF-8 (the launcher contract may name any directory). */
++    wchar_t wide_path[2048];
++    FILE *f = NULL;
++    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wide_path, 2048) > 0)
++        f = _wfopen(wide_path, L"rb");
+     if (!f) {
+         fprintf(stderr, "Cannot open XBE: %s\n", path);
+         return FALSE;
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 54ced2b..af27520 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -106,6 +106,33 @@ if(MSVC)
+     target_compile_options(${PROJECT_NAME} PRIVATE /bigobj)
+ endif()
+ 
++# ── Project Quasar launcher runtime (contract v1) ───────────────
++#
++# The contract parser lives in src/quasar_contract.c and is compiled through
++# main.c (see the comment there), so it is not listed in GAME_SOURCES.
++#
++# Opt-in: stage a launcher-selectable runtime in <output dir>/quasar-runtime/
++# containing quasar-runtime.exe (an NTFS hard link to the built executable,
++# so no extra 100+ MB copy) and quasar-runtime.json. The
++# launcher refuses executables named your_game_recomp*, which are the
++# diagnostic entry points, so the contract runtime needs its own name.
++# Off by default: the ordinary and guarded builds produce exactly what they
++# did before.
++option(QUASAR_RUNTIME_PACKAGE "Stage quasar-runtime.exe and its manifest" OFF)
++if(QUASAR_RUNTIME_PACKAGE)
++    set(_quasar_dir "$<TARGET_FILE_DIR:${PROJECT_NAME}>/quasar-runtime")
++    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
++        COMMAND ${CMAKE_COMMAND} -E make_directory "${_quasar_dir}"
++        COMMAND ${CMAKE_COMMAND} -E rm -f "${_quasar_dir}/quasar-runtime.exe"
++        COMMAND ${CMAKE_COMMAND} -E create_hardlink
++                "$<TARGET_FILE:${PROJECT_NAME}>" "${_quasar_dir}/quasar-runtime.exe"
++        COMMAND ${CMAKE_COMMAND} -E copy_if_different
++                "${CMAKE_CURRENT_SOURCE_DIR}/quasar-runtime.json"
++                "${_quasar_dir}/quasar-runtime.json"
++        COMMENT "Staging Project Quasar runtime (contract v1)"
++        VERBATIM)
++endif()
++
+ # ── Game-specific additions ─────────────────────────────────────
+ #
+ # Add any game-specific libraries, loaders, or custom renderers below.
+diff --git a/src/quasar_contract.h b/src/quasar_contract.h
+new file mode 100644
+index 0000000..a5f90a9
+--- /dev/null
++++ b/src/quasar_contract.h
+@@ -0,0 +1,73 @@
++/**
++ * Project Quasar launcher runtime contract v1.
++ *
++ * The launcher starts the runtime with
++ *
++ *   --quasar-contract 1
++ *   --game-data <absolute path> --game-data-format <extracted|xdvdfs>
++ *   --save-dir <absolute path>
++ *   [--input-profile <absolute JSON path>]
++ *   [--graphics-json <JSON object>]
++ *
++ * and clears every inherited RECOMP_* and QUASAR_* variable. Without
++ * --quasar-contract the runtime keeps its historical behaviour exactly
++ * (compiled-in game directory, RECOMP_SAVE_DIR, environment switches).
++ *
++ * Paths are kept as UTF-8, which is what xbox_path_init expects.
++ */
++#ifndef QUASAR_CONTRACT_H
++#define QUASAR_CONTRACT_H
++
++#include <stddef.h>
++
++#define QUASAR_CONTRACT_PATH_MAX 2048
++
++typedef struct QuasarGraphics {
++    int  present;            /* --graphics-json was given */
++    char mode[32];           /* "windowed", "borderless", "fullscreen" */
++    int  width;
++    int  height;
++    char aspect[16];         /* "4:3" or "16:9" */
++    int  vsync;
++    int  frame_cap;
++    int  experimental;
++} QuasarGraphics;
++
++typedef struct QuasarContract {
++    int  active;                                   /* --quasar-contract seen */
++    char game_dir[QUASAR_CONTRACT_PATH_MAX];       /* extracted game root */
++    char xbe_path[QUASAR_CONTRACT_PATH_MAX];       /* <game_dir>\default.xbe */
++    char save_dir[QUASAR_CONTRACT_PATH_MAX];       /* created if missing */
++    char input_profile[QUASAR_CONTRACT_PATH_MAX];  /* empty when absent */
++    QuasarGraphics graphics;
++} QuasarContract;
++
++/* Parse an argv[] of wide strings (argv[0] is the program and is skipped).
++ *
++ * Returns  0 when --quasar-contract is absent (out->active == 0, nothing
++ *            else validated: the caller keeps its legacy behaviour),
++ *          1 when a valid v1 contract was parsed and its side effects
++ *            (save directory creation) succeeded,
++ *         -1 on any invalid, unknown, duplicated or unsupported argument;
++ *            err receives a human-readable reason. */
++int quasar_contract_parse(int argc, wchar_t **argv, QuasarContract *out,
++                          char *err, size_t err_len);
++
++/* Convenience wrapper over GetCommandLineW/CommandLineToArgvW. */
++int quasar_contract_parse_process(QuasarContract *out, char *err,
++                                  size_t err_len);
++
++/* Tolerant parser for the --graphics-json object. Unknown keys are ignored.
++ * Returns 0 on success, -1 when the text is not a JSON object. */
++int quasar_contract_parse_graphics(const char *json, QuasarGraphics *out);
++
++/* Install the runtime's ordinary play profile (the functional switches the
++ * reference Mission 00 launches use, without any trace output) into this
++ * process's environment, so a contract launch does not depend on inherited
++ * RECOMP_* variables. Must run before any runtime code reads them. */
++void quasar_contract_apply_play_profile(void);
++
++/* Print what the contract selected to stdout. */
++void quasar_contract_log(const QuasarContract *c);
++
++#endif /* QUASAR_CONTRACT_H */
+diff --git a/src/quasar_contract.c b/src/quasar_contract.c
+new file mode 100644
+index 0000000..0affafa
+--- /dev/null
++++ b/src/quasar_contract.c
+@@ -0,0 +1,515 @@
++/**
++ * Project Quasar launcher runtime contract v1 -- see quasar_contract.h and
++ * docs/LAUNCHER.md "Runtime contract v1".
++ *
++ * Only the extracted game-data format is implemented: the runtime has no
++ * XDVDFS image reader, so xdvdfs is rejected with a clear error and the
++ * runtime manifest declares only "extracted".
++ */
++#include <windows.h>
++#include <shellapi.h>
++#include <shlobj.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <wchar.h>
++#include <wctype.h>
++#include <ctype.h>
++
++#include "quasar_contract.h"
++
++/* CommandLineToArgvW, SHCreateDirectoryExW */
++#pragma comment(lib, "shell32.lib")
++
++#define QC_INPUT_PROFILE_MAX_BYTES (4u * 1024u * 1024u)
++
++static void qc_set_err(char *err, size_t err_len, const char *fmt, ...)
++{
++    va_list ap;
++    if (!err || !err_len)
++        return;
++    va_start(ap, fmt);
++    vsnprintf(err, err_len, fmt, ap);
++    va_end(ap);
++    err[err_len - 1] = '\0';
++}
++
++static int qc_to_utf8(const wchar_t *w, char *out, size_t out_len)
++{
++    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)out_len,
++                                NULL, NULL);
++    return n > 0;
++}
++
++/* Fully qualified: "X:\..." or a UNC "\\server\share\...". Drive-relative
++ * ("X:foo"), rooted ("\foo") and relative paths are refused. */
++static int qc_is_absolute_w(const wchar_t *p)
++{
++    if (!p || !p[0])
++        return 0;
++    if (iswalpha(p[0]) && p[1] == L':' && (p[2] == L'\\' || p[2] == L'/'))
++        return 1;
++    if ((p[0] == L'\\' || p[0] == L'/') && (p[1] == L'\\' || p[1] == L'/')
++            && p[2] && p[2] != L'\\' && p[2] != L'/')
++        return 1;
++    return 0;
++}
++
++/* Collapse "." / ".." and separators, and drop a trailing separator other
++ * than the one in a drive root. */
++static int qc_normalize_w(const wchar_t *in, wchar_t *out, DWORD out_len)
++{
++    DWORD n = GetFullPathNameW(in, out_len, out, NULL);
++    size_t len;
++    if (n == 0 || n >= out_len)
++        return 0;
++    len = wcslen(out);
++    while (len > 3 && (out[len - 1] == L'\\' || out[len - 1] == L'/'))
++        out[--len] = L'\0';
++    return 1;
++}
++
++static int qc_is_directory_w(const wchar_t *p)
++{
++    DWORD a = GetFileAttributesW(p);
++    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
++}
++
++static int qc_is_file_w(const wchar_t *p)
++{
++    DWORD a = GetFileAttributesW(p);
++    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
++}
++
++/* ── tolerant JSON object scanner for --graphics-json ─────────────────── */
++
++static const char *qc_skip_ws(const char *s)
++{
++    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
++        s++;
++    return s;
++}
++
++/* Read a JSON string starting at the opening quote. Copies at most
++ * out_len-1 bytes (escapes kept verbatim except \" and \\); returns the
++ * position after the closing quote, or NULL. */
++static const char *qc_read_string(const char *s, char *out, size_t out_len)
++{
++    size_t n = 0;
++    if (*s != '"')
++        return NULL;
++    s++;
++    while (*s && *s != '"') {
++        char c = *s++;
++        if (c == '\\') {
++            if (!*s)
++                return NULL;
++            c = *s++;
++        }
++        if (out && n + 1 < out_len)
++            out[n++] = c;
++    }
++    if (*s != '"')
++        return NULL;
++    if (out && out_len)
++        out[n] = '\0';
++    return s + 1;
++}
++
++/* Skip any JSON value; returns the position after it, or NULL. */
++static const char *qc_skip_value(const char *s)
++{
++    s = qc_skip_ws(s);
++    if (*s == '"')
++        return qc_read_string(s, NULL, 0);
++    if (*s == '{' || *s == '[') {
++        int depth = 0;
++        while (*s) {
++            if (*s == '"') {
++                s = qc_read_string(s, NULL, 0);
++                if (!s)
++                    return NULL;
++                continue;
++            }
++            if (*s == '{' || *s == '[')
++                depth++;
++            else if (*s == '}' || *s == ']') {
++                if (--depth == 0)
++                    return s + 1;
++            }
++            s++;
++        }
++        return NULL;
++    }
++    if (!*s)
++        return NULL;
++    {
++        const char *start = s;
++        while (*s && (isalnum((unsigned char)*s) || *s == '-' || *s == '+'
++                      || *s == '.'))
++            s++;
++        return s > start ? s : NULL;
++    }
++}
++
++static void qc_copy_token(const char *start, const char *end, char *out,
++                       size_t out_len)
++{
++    size_t n = (size_t)(end - start);
++    if (n >= out_len)
++        n = out_len - 1;
++    memcpy(out, start, n);
++    out[n] = '\0';
++}
++
++static int qc_token_bool(const char *tok)
++{
++    return _stricmp(tok, "true") == 0 || strcmp(tok, "1") == 0;
++}
++
++int quasar_contract_parse_graphics(const char *json, QuasarGraphics *g)
++{
++    const char *s;
++
++    memset(g, 0, sizeof(*g));
++    strcpy_s(g->mode, sizeof(g->mode), "windowed");
++    strcpy_s(g->aspect, sizeof(g->aspect), "4:3");
++    g->width = 640;
++    g->height = 480;
++
++    if (!json)
++        return -1;
++    s = qc_skip_ws(json);
++    if (*s != '{')
++        return -1;
++    s = qc_skip_ws(s + 1);
++    if (*s == '}')
++        goto done;
++
++    for (;;) {
++        char key[64];
++        char str[64];
++        char tok[64];
++        const char *v, *end;
++
++        s = qc_read_string(qc_skip_ws(s), key, sizeof(key));
++        if (!s)
++            return -1;
++        s = qc_skip_ws(s);
++        if (*s != ':')
++            return -1;
++        v = qc_skip_ws(s + 1);
++        end = qc_skip_value(v);
++        if (!end)
++            return -1;
++
++        str[0] = '\0';
++        tok[0] = '\0';
++        if (*v == '"')
++            qc_read_string(v, str, sizeof(str));
++        else if (*v != '{' && *v != '[')
++            qc_copy_token(v, end, tok, sizeof(tok));
++
++        if (_stricmp(key, "mode") == 0 && str[0])
++            strcpy_s(g->mode, sizeof(g->mode), str);
++        else if (_stricmp(key, "aspect") == 0 && str[0])
++            strcpy_s(g->aspect, sizeof(g->aspect), str);
++        else if (_stricmp(key, "width") == 0 && tok[0])
++            g->width = atoi(tok);
++        else if (_stricmp(key, "height") == 0 && tok[0])
++            g->height = atoi(tok);
++        else if (_stricmp(key, "frameCap") == 0 && tok[0])
++            g->frame_cap = atoi(tok);
++        else if (_stricmp(key, "vSync") == 0 && tok[0])
++            g->vsync = qc_token_bool(tok);
++        else if (_stricmp(key, "experimental") == 0 && tok[0])
++            g->experimental = qc_token_bool(tok);
++        /* anything else: ignored */
++
++        s = qc_skip_ws(end);
++        if (*s == ',') {
++            s = qc_skip_ws(s + 1);
++            continue;
++        }
++        if (*s == '}')
++            break;
++        return -1;
++    }
++done:
++    s = qc_skip_ws(s + 1);
++    if (*s)
++        return -1;
++    g->present = 1;
++    return 0;
++}
++
++/* ── argument parser ───────────────────────────────────────────────────── */
++
++enum {
++    QC_ARG_CONTRACT, QC_ARG_GAME_DATA, QC_ARG_FORMAT, QC_ARG_SAVE_DIR, QC_ARG_INPUT,
++    QC_ARG_GRAPHICS, QC_ARG_COUNT
++};
++
++static const wchar_t *const qc_k_arg_names[QC_ARG_COUNT] = {
++    L"--quasar-contract", L"--game-data", L"--game-data-format",
++    L"--save-dir", L"--input-profile", L"--graphics-json"
++};
++
++static const char *const qc_k_arg_names_a[QC_ARG_COUNT] = {
++    "--quasar-contract", "--game-data", "--game-data-format",
++    "--save-dir", "--input-profile", "--graphics-json"
++};
++
++int quasar_contract_parse(int argc, wchar_t **argv, QuasarContract *out,
++                          char *err, size_t err_len)
++{
++    const wchar_t *values[QC_ARG_COUNT] = {0};
++    wchar_t full[QUASAR_CONTRACT_PATH_MAX];
++    wchar_t probe[QUASAR_CONTRACT_PATH_MAX];
++    int i, present = 0;
++
++    memset(out, 0, sizeof(*out));
++    if (err && err_len)
++        err[0] = '\0';
++
++    for (i = 1; i < argc; i++) {
++        if (argv[i] && wcscmp(argv[i], qc_k_arg_names[QC_ARG_CONTRACT]) == 0) {
++            present = 1;
++            break;
++        }
++    }
++    if (!present)
++        return 0;   /* legacy launch: leave everything to the old path */
++    out->active = 1;
++
++    for (i = 1; i < argc; i++) {
++        int k, found = -1;
++        for (k = 0; k < QC_ARG_COUNT; k++) {
++            if (wcscmp(argv[i], qc_k_arg_names[k]) == 0) {
++                found = k;
++                break;
++            }
++        }
++        if (found < 0) {
++            char a[256];
++            if (!qc_to_utf8(argv[i], a, sizeof(a)))
++                strcpy_s(a, sizeof(a), "?");
++            qc_set_err(err, err_len, "Unknown argument \"%s\".", a);
++            return -1;
++        }
++        if (values[found]) {
++            qc_set_err(err, err_len, "Argument %s was given more than once.",
++                    qc_k_arg_names_a[found]);
++            return -1;
++        }
++        if (i + 1 >= argc || !argv[i + 1][0]) {
++            qc_set_err(err, err_len, "Argument %s needs a value.",
++                    qc_k_arg_names_a[found]);
++            return -1;
++        }
++        values[found] = argv[++i];
++    }
++
++    if (wcscmp(values[QC_ARG_CONTRACT], L"1") != 0) {
++        qc_set_err(err, err_len,
++                "Unsupported launcher contract version; this runtime "
++                "implements contract 1 only.");
++        return -1;
++    }
++    for (i = QC_ARG_GAME_DATA; i <= QC_ARG_SAVE_DIR; i++) {
++        if (!values[i]) {
++            qc_set_err(err, err_len, "Missing required argument %s.",
++                    qc_k_arg_names_a[i]);
++            return -1;
++        }
++    }
++
++    /* --game-data-format */
++    if (wcscmp(values[QC_ARG_FORMAT], L"xdvdfs") == 0) {
++        qc_set_err(err, err_len,
++                "Game-data format \"xdvdfs\" (disc image) is not supported "
++                "by this runtime. Select an extracted game directory.");
++        return -1;
++    }
++    if (wcscmp(values[QC_ARG_FORMAT], L"extracted") != 0) {
++        qc_set_err(err, err_len, "Unknown game-data format.");
++        return -1;
++    }
++
++    /* --game-data */
++    if (!qc_is_absolute_w(values[QC_ARG_GAME_DATA])
++            || !qc_normalize_w(values[QC_ARG_GAME_DATA], full, QUASAR_CONTRACT_PATH_MAX)) {
++        qc_set_err(err, err_len, "--game-data must be an absolute path.");
++        return -1;
++    }
++    if (!qc_is_directory_w(full)) {
++        qc_set_err(err, err_len,
++                "--game-data is not an existing extracted game directory.");
++        return -1;
++    }
++    if (swprintf_s(probe, QUASAR_CONTRACT_PATH_MAX, L"%ls\\default.xbe",
++                   full) < 0 || !qc_is_file_w(probe)) {
++        qc_set_err(err, err_len,
++                "The game-data directory does not contain default.xbe.");
++        return -1;
++    }
++    if (!qc_to_utf8(full, out->game_dir, sizeof(out->game_dir))
++            || !qc_to_utf8(probe, out->xbe_path, sizeof(out->xbe_path))) {
++        qc_set_err(err, err_len, "--game-data path is too long.");
++        return -1;
++    }
++
++    /* --save-dir: create if missing */
++    if (!qc_is_absolute_w(values[QC_ARG_SAVE_DIR])
++            || !qc_normalize_w(values[QC_ARG_SAVE_DIR], full, QUASAR_CONTRACT_PATH_MAX)) {
++        qc_set_err(err, err_len, "--save-dir must be an absolute path.");
++        return -1;
++    }
++    if (!qc_is_directory_w(full)) {
++        int rc = SHCreateDirectoryExW(NULL, full, NULL);
++        if ((rc != ERROR_SUCCESS && rc != ERROR_ALREADY_EXISTS)
++                || !qc_is_directory_w(full)) {
++            qc_set_err(err, err_len,
++                    "Could not create the save directory (error %d).", rc);
++            return -1;
++        }
++    }
++    if (!qc_to_utf8(full, out->save_dir, sizeof(out->save_dir))) {
++        qc_set_err(err, err_len, "--save-dir path is too long.");
++        return -1;
++    }
++
++    /* --input-profile: validated and recorded; not yet consumed. */
++    if (values[QC_ARG_INPUT]) {
++        HANDLE h;
++        LARGE_INTEGER size;
++        char head[64];
++        DWORD got = 0;
++        const char *p;
++
++        if (!qc_is_absolute_w(values[QC_ARG_INPUT])
++                || !qc_normalize_w(values[QC_ARG_INPUT], full, QUASAR_CONTRACT_PATH_MAX)) {
++            qc_set_err(err, err_len, "--input-profile must be an absolute path.");
++            return -1;
++        }
++        h = CreateFileW(full, GENERIC_READ, FILE_SHARE_READ, NULL,
++                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
++        if (h == INVALID_HANDLE_VALUE) {
++            qc_set_err(err, err_len, "Could not open the input profile.");
++            return -1;
++        }
++        if (!GetFileSizeEx(h, &size) || size.QuadPart <= 0
++                || size.QuadPart > QC_INPUT_PROFILE_MAX_BYTES
++                || !ReadFile(h, head, sizeof(head) - 1, &got, NULL)) {
++            CloseHandle(h);
++            qc_set_err(err, err_len, "The input profile is empty, too large "
++                    "or unreadable.");
++            return -1;
++        }
++        CloseHandle(h);
++        head[got] = '\0';
++        p = head;
++        if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB
++                && (unsigned char)p[2] == 0xBF)
++            p += 3;
++        if (*qc_skip_ws(p) != '{') {
++            qc_set_err(err, err_len, "The input profile is not a JSON object.");
++            return -1;
++        }
++        if (!qc_to_utf8(full, out->input_profile, sizeof(out->input_profile))) {
++            qc_set_err(err, err_len, "--input-profile path is too long.");
++            return -1;
++        }
++    }
++
++    /* --graphics-json */
++    if (values[QC_ARG_GRAPHICS]) {
++        char json[4096];
++        if (!qc_to_utf8(values[QC_ARG_GRAPHICS], json, sizeof(json))
++                || quasar_contract_parse_graphics(json, &out->graphics) != 0) {
++            qc_set_err(err, err_len, "--graphics-json is not a valid JSON object.");
++            return -1;
++        }
++    }
++    return 1;
++}
++
++int quasar_contract_parse_process(QuasarContract *out, char *err,
++                                  size_t err_len)
++{
++    int argc = 0, rc;
++    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
++    if (!argv) {
++        memset(out, 0, sizeof(*out));
++        qc_set_err(err, err_len, "Could not read the command line.");
++        return -1;
++    }
++    rc = quasar_contract_parse(argc, argv, out, err, err_len);
++    LocalFree(argv);
++    return rc;
++}
++
++/* The functional switches of the reference Mission 00 launch profile
++ * (tools/Start-ProducerTrace.ps1 with the q-series options), minus every
++ * trace, dump, watchdog and scripted-input setting. */
++static const char *const qc_k_play_profile[][2] = {
++    { "RECOMP_AC97_READY",                "1" },
++    { "RECOMP_APU_DSP_ACK",               "0x803B8810" },
++    { "RECOMP_ASYNC_IO",                  "1" },
++    { "RECOMP_DISPATCH_GATE",             "1" },
++    { "RECOMP_EXT_VMA",                   "1" },
++    { "RECOMP_FB_WINDOW",                 "1" },
++    { "RECOMP_GUEST_LOCK",                "1" },
++    { "RECOMP_IRQ_SAFE_POINTS",           "1" },
++    { "RECOMP_KERNEL_LOG_BUDGET",         "0" },
++    { "RECOMP_KEYBOARD",                  "1" },
++    { "RECOMP_NV2A_NOTIFY_WAKE",          "1" },
++    { "RECOMP_PB_EXEC",                   "1" },
++    { "RECOMP_PB_WALK",                   "dma" },
++    { "RECOMP_RASTER_THREADS",            "8" },
++    { "RECOMP_SURFACE_RESERVE_MIN_BYTES", "0x001E0000" },
++    { "RECOMP_TRACE_BUDGET",              "0" },
++    { "RECOMP_USB",                       "1" },
++    { "RECOMP_USB_PROFILE",               "steel-battalion" },
++    { "RECOMP_VBLANK",                    "1" },
++    { "RECOMP_VULKAN_TEXTURED_BATCH",     "1" },
++};
++
++void quasar_contract_apply_play_profile(void)
++{
++    size_t i;
++    for (i = 0; i < sizeof(qc_k_play_profile) / sizeof(qc_k_play_profile[0]); i++) {
++        _putenv_s(qc_k_play_profile[i][0], qc_k_play_profile[i][1]);
++        SetEnvironmentVariableA(qc_k_play_profile[i][0], qc_k_play_profile[i][1]);
++    }
++}
++
++void quasar_contract_log(const QuasarContract *c)
++{
++    const QuasarGraphics *g = &c->graphics;
++    if (!c->active) {
++        printf("[QUASAR] no launcher contract; legacy configuration\n");
++        return;
++    }
++    printf("[QUASAR] contract 1 accepted\n");
++    printf("[QUASAR] game-data (extracted): %s\n", c->game_dir);
++    printf("[QUASAR] xbe: %s\n", c->xbe_path);
++    printf("[QUASAR] save-dir: %s\n", c->save_dir);
++    if (c->input_profile[0])
++        printf("[QUASAR] input-profile: %s (validated; not consumed: "
++               "runtime keeps its built-in XID mapping)\n", c->input_profile);
++    if (g->present) {
++        int original = _stricmp(g->mode, "windowed") == 0 && g->width == 640
++                       && g->height == 480 && strcmp(g->aspect, "4:3") == 0;
++        printf("[QUASAR] graphics request: mode=%s %dx%d aspect=%s vSync=%d "
++               "frameCap=%d experimental=%d\n", g->mode, g->width, g->height,
++               g->aspect, g->vsync, g->frame_cap, g->experimental);
++        if (!original || g->vsync || g->frame_cap || g->experimental)
++            printf("[QUASAR] graphics: only original windowed 640x480 4:3 "
++                   "is implemented; other settings ignored\n");
++        else
++            printf("[QUASAR] graphics: original windowed 640x480 4:3\n");
++    }
++    printf("[QUASAR] play profile applied; inherited RECOMP_* not required\n");
++}
+diff --git a/quasar-runtime.json b/quasar-runtime.json
+new file mode 100644
+index 0000000..04db209
+--- /dev/null
++++ b/quasar-runtime.json
+@@ -0,0 +1,11 @@
++{
++  "schema": 1,
++  "version": "0.1.0",
++  "platform": "win-x64",
++  "executable": "quasar-runtime.exe",
++  "workingDirectory": ".",
++  "dataFormats": ["extracted"],
++  "capabilities": ["original-640x480"],
++  "minimumLauncher": "0.1.0",
++  "maximumLauncherExclusive": "1.0.0"
++}

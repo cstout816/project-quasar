@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "version": "0.1.0",
+  "platform": "win-x64",
+  "executable": "quasar-runtime.exe",
+  "workingDirectory": ".",
+  "dataFormats": ["extracted"],
+  "capabilities": ["original-640x480"],
+  "minimumLauncher": "0.1.0",
+  "maximumLauncherExclusive": "1.0.0"
+}

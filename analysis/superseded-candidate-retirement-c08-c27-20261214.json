@@ -1,0 +1,178 @@
+﻿{
+    "date":  "2026-12-14",
+    "approval":  "Connor chose \"Delete all 7\" on 2026-12-14T00:42:13Z (project thread decision card), knowing older CURRENT_STATUS.md history sections mention these candidates.",
+    "reason":  "Superseded early ProducerTrace candidate builds (exe/map/pdb only). Run logs, analysis reports and source patches remain; history notes keep their text but these binaries are no longer available. Freed space unblocks the lc01 launcher-contract side-by-side build.",
+    "candidates":  [
+                       {
+                           "candidate":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c08-apu-mmio-startup-trace",
+                           "files":  [
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c08-apu-mmio-startup-trace\\Release\\your_game_recomp_producer_trace.exe",
+                                             "sha256":  "D5BA5C7ABDDEC86F3E2841CB159B98AE3CAE6C856E34A724336C253D49BFFE68",
+                                             "length":  112388096,
+                                             "allocated":  21987328
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c08-apu-mmio-startup-trace\\Release\\your_game_recomp_producer_trace.map",
+                                             "sha256":  "A62B1918F4161F59DC622F3B6A8BBD8881A1DD0A126F912A32006C953ADD8083",
+                                             "length":  16136867,
+                                             "allocated":  4038656
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c08-apu-mmio-startup-trace\\Release\\your_game_recomp_producer_trace.pdb",
+                                             "sha256":  "A84D7588EE816C22256A1E259E2D77983E9DF0AAD2D5D0E77A0E9DD4E2515C01",
+                                             "length":  41316352,
+                                             "allocated":  22319104
+                                         }
+                                     ]
+                       },
+                       {
+                           "candidate":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c10-dpc-enqueue-startup-trace",
+                           "files":  [
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c10-dpc-enqueue-startup-trace\\Release\\your_game_recomp_producer_trace.exe",
+                                             "sha256":  "EAC9395BC83AEAA19C1D818B72C4C5D1D7D9F0C23AA52C679CAE54CA2EA46D82",
+                                             "length":  112388096,
+                                             "allocated":  21987328
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c10-dpc-enqueue-startup-trace\\Release\\your_game_recomp_producer_trace.map",
+                                             "sha256":  "B6230A3216FEBB66267B07C5CE29DAFFC9DA189D0E1527BBD91C15DFEBED6F1E",
+                                             "length":  16136867,
+                                             "allocated":  4038656
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c10-dpc-enqueue-startup-trace\\Release\\your_game_recomp_producer_trace.pdb",
+                                             "sha256":  "919E03802772C0A1A17F6B373C5D2576BC31EC2DEB2DF838DE803E9D06985709",
+                                             "length":  41316352,
+                                             "allocated":  22327296
+                                         }
+                                     ]
+                       },
+                       {
+                           "candidate":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c15-thread-object-priority",
+                           "files":  [
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c15-thread-object-priority\\Release\\your_game_recomp_producer_trace.exe",
+                                             "sha256":  "3E2F1F46736C93A6D787095129DEB8CD72B6FDAE67C1439C03EBC79A823E48F3",
+                                             "length":  112388096,
+                                             "allocated":  21987328
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c15-thread-object-priority\\Release\\your_game_recomp_producer_trace.map",
+                                             "sha256":  "25963ECAC3CF036093B1C681CC9BA3CA8378EADF5619C2A62642D48926DA5118",
+                                             "length":  16136867,
+                                             "allocated":  4038656
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c15-thread-object-priority\\Release\\your_game_recomp_producer_trace.pdb",
+                                             "sha256":  "E0E3CB2F913A26454C32C46217AD27CB1147DD6B53A70D507C68E80893148D71",
+                                             "length":  41316352,
+                                             "allocated":  22335488
+                                         }
+                                     ]
+                       },
+                       {
+                           "candidate":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c21-inline-entry-scheduler",
+                           "files":  [
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c21-inline-entry-scheduler\\Release\\your_game_recomp_producer_trace.exe",
+                                             "sha256":  "55EBC95B16A989EBF4ADA444F83D7C2DDA10AD692FC85E821FEB08979A241617",
+                                             "length":  112389120,
+                                             "allocated":  46288896
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c21-inline-entry-scheduler\\Release\\your_game_recomp_producer_trace.map",
+                                             "sha256":  "790099EEEAEC71574AC2FBBCFAFB403B566301DE18B10F12702649B362B637AD",
+                                             "length":  16137519,
+                                             "allocated":  4038656
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c21-inline-entry-scheduler\\Release\\your_game_recomp_producer_trace.pdb",
+                                             "sha256":  "5CA2F88DA2540F97D5CDE23BD0B79EC0F18BB8183E65101180E7CE4058B1FF2C",
+                                             "length":  41324544,
+                                             "allocated":  22360064
+                                         }
+                                     ]
+                       },
+                       {
+                           "candidate":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c23-guest-lock-safe-suspend",
+                           "files":  [
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c23-guest-lock-safe-suspend\\Release\\your_game_recomp_producer_trace.exe",
+                                             "sha256":  "75933F03688C235465B9BF6E9D58D41F5D076B4C6C6EC489BF986D4EC7CAD1DF",
+                                             "length":  112389120,
+                                             "allocated":  46264320
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c23-guest-lock-safe-suspend\\Release\\your_game_recomp_producer_trace.map",
+                                             "sha256":  "DA5D58DD0E7D8D429D58890BEBC8B6C9D8C821D8EC0A3B88F0DFA957D4856634",
+                                             "length":  16138286,
+                                             "allocated":  4034560
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c23-guest-lock-safe-suspend\\Release\\your_game_recomp_producer_trace.pdb",
+                                             "sha256":  "C48B3B137F824C6871FB8CE028FCB3954185511DA7701A15F432EE37E8BDF404",
+                                             "length":  41332736,
+                                             "allocated":  22339584
+                                         }
+                                     ]
+                       },
+                       {
+                           "candidate":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c25-ring-poll-safepoint",
+                           "files":  [
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c25-ring-poll-safepoint\\Release\\your_game_recomp_producer_trace.exe",
+                                             "sha256":  "570EB9E2277FAEA5C51B0E836D4F74E5B6604207FCD444DE015DD3557D867AA9",
+                                             "length":  112389120,
+                                             "allocated":  46264320
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c25-ring-poll-safepoint\\Release\\your_game_recomp_producer_trace.map",
+                                             "sha256":  "47753A49D2439B0054DB7D54879C8A06AC6541FC2EECBFA53284F16C91595952",
+                                             "length":  16138286,
+                                             "allocated":  4034560
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c25-ring-poll-safepoint\\Release\\your_game_recomp_producer_trace.pdb",
+                                             "sha256":  "9CF91F04B3C1BFC237B5ADD86AD3D358AD110B440B6C28FB6DA8B55954D03D4E",
+                                             "length":  41332736,
+                                             "allocated":  22360064
+                                         }
+                                     ]
+                       },
+                       {
+                           "candidate":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c27-mode2-status-poll-safepoint",
+                           "files":  [
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c27-mode2-status-poll-safepoint\\Release\\your_game_recomp_producer_trace.exe",
+                                             "sha256":  "B36C8579B2181662EF8D639DA63FB550F106092923386DCAA18FA854BA13C18B",
+                                             "length":  112389632,
+                                             "allocated":  46305280
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c27-mode2-status-poll-safepoint\\Release\\your_game_recomp_producer_trace.map",
+                                             "sha256":  "5A19C601751F58F20C04D0480E029A459CF68BBE3E20451E7F419BB17AF9D047",
+                                             "length":  16138286,
+                                             "allocated":  4034560
+                                         },
+                                         {
+                                             "path":  "C:\\Users\\Connor\\Documents\\Codex\\Steel Battalion Static Decomp\\local-tools\\steel-battalion-game\\build-xpp-seeded\\ProducerTrace-Candidates\\c27-mode2-status-poll-safepoint\\Release\\your_game_recomp_producer_trace.pdb",
+                                             "sha256":  "810C5BA1ADEF9D09F3FB6E5E2FDE787AF1D501609CB4141C6694E9FF143AC8EC",
+                                             "length":  41332736,
+                                             "allocated":  22306816
+                                         }
+                                     ]
+                       }
+                   ],
+    "before":  {
+                   "AllocatedBytes":  3847219903,
+                   "LogicalBytes":  7468612151
+               },
+    "after":  {
+                  "AllocatedBytes":  3411528383,
+                  "LogicalBytes":  6279656085
+              },
+    "reclaimedAllocated":  435691520,
+    "reclaimedLogical":  1188956066
+}
