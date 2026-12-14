@@ -303,7 +303,14 @@ internal sealed partial class LauncherWindow : Form
                     FitLabels(child);
             }
         };
-        tabs.Add(name, panel);
+        tabs.Add(name, panel, name switch
+        {
+            "Play" => "\uE768",
+            "Controls" => "\uE7FC",
+            "Display" => "\uE7F4",
+            "Updates" => "\uE895",
+            _ => null
+        });
         return panel;
     }
 

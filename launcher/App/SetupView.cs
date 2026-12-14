@@ -8,6 +8,7 @@ internal sealed partial class LauncherWindow
         advancedDetails = Caption(), technicalError = Caption();
     private readonly CockpitButton chooseData = new() { Text = "Change game files" };
     private readonly CockpitButton controlsAction = new() { Text = "Test controller" };
+    private readonly StatusDot heroDot = new(), gameDot = new(), runtimeDot = new(), controlsDot = new();
     private PlayAction nextPlayAction;
     private enum PlayAction { Launch, Choose, Find, Updates, Controls, Reset, Wait }
     private string dataResult = "Not chosen";
@@ -17,18 +18,31 @@ internal sealed partial class LauncherWindow
     private void BuildPlay()
     {
         var page = Page("Play");
-        var hero = new ModulePanel { Hero = true, Padding = new(26, 21, 24, 20) };
+        var hero = new ModulePanel { Hero = true, Padding = new(30, 26, 24, 26) };
+        var kicker = Caption("NATIVE PC RECOMPILATION");
+        kicker.Font = new("Segoe UI Semibold", 9);
+        kicker.ForeColor = CockpitTheme.Amber;
+        kicker.Margin = new(4, 0, 2, 2);
         var title = PageTitle("Steel Battalion");
-        title.Font = new("Segoe UI Semibold", 32);
-        title.Margin = new(2, 0, 2, 5);
-        issues.Margin = new(3, 4, 3, 12);
-        hero.Controls.AddRange([title, issues, play]);
+        title.Font = new("Segoe UI Semibold", 34);
+        title.Margin = new(0, 0, 2, 4);
+        issues.Margin = new(4, 6, 3, 0);
+        heroDot.Margin = new(0, 10, 0, 0);
+        var state = Row(heroDot, issues);
+        state.WrapContents = false;
+        state.Margin = new(0, 0, 0, 20);
+        // Hero text floats over the hangar scene, so it paints the card behind it instead of a flat block.
+        foreach (Control control in new Control[] { kicker, title, issues, state })
+            control.BackColor = Color.Transparent;
+        hero.Controls.AddRange([kicker, title, state, play]);
         AcceptButton = play;
         void FitHeroText()
         {
             int available = hero.ClientSize.Width - hero.Padding.Horizontal;
             var lineWidth = new Size(Math.Max(1, available - hero.ArtworkSpace - 8), 0);
-            title.MaximumSize = issues.MaximumSize = lineWidth;
+            kicker.MaximumSize = title.MaximumSize = lineWidth;
+            state.MaximumSize = lineWidth;
+            issues.MaximumSize = new(Math.Max(1, lineWidth.Width - heroDot.Width - 8), 0);
         }
         hero.ClientSizeChanged += (_, _) => FitHeroText();
         hero.BackColorChanged += (_, _) => FitHeroText();
@@ -36,7 +50,8 @@ internal sealed partial class LauncherWindow
         chooseData.Click += (_, _) => Run(ChooseGameData);
         controlsAction.Click += (_, _) => tabs.SelectedIndex = 1;
         page.Controls.Add(Module("Setup", new SetupRows(
-            ("Game files", gameStep, chooseData), ("Game build", runtimeStep, null), ("Controls", controlsStep, controlsAction))));
+            (gameDot, "Game files", gameStep, chooseData), (runtimeDot, "Game build", runtimeStep, null),
+            (controlsDot, "Controls", controlsStep, controlsAction))));
         page.Controls.Add(Advanced("Advanced", summary, advancedDetails, technicalError,
             Row(Button("Recheck setup", RefreshSetup), Button("Copy setup summary", CopySetupSummary),
                 Button("Copy technical details", CopyTechnicalDetails)),
@@ -158,6 +173,9 @@ internal sealed partial class LauncherWindow
             : (PlayAction.Launch, "Play", "Ready to play");
         play.Enabled = nextPlayAction != PlayAction.Wait;
         issues.ForeColor = nextPlayAction == PlayAction.Launch ? CockpitTheme.Ready : CockpitTheme.Muted;
+        heroDot.Ready = nextPlayAction == PlayAction.Launch;
+        gameDot.Ready = format is not null && !handoffBlocked;
+        runtimeDot.Ready = runtime is not null;
         chooseData.Visible = format is not null && nextPlayAction != PlayAction.Choose;
         controlsAction.Visible = nextPlayAction != PlayAction.Controls;
         summary.Text = $"Launcher {version} · Game build {runtime?.Version ?? "unavailable"}";
@@ -185,6 +203,7 @@ internal sealed partial class LauncherWindow
             : conflict ? "The active profile has conflicting bindings. Review them in Controls."
             : missing ? "A controller in the active profile is unavailable. Reconnect it or reassign it in Controls."
             : $"{profile.Name} profile ready.";
+        controlsDot.Ready = profileError is null && !conflict && !missing;
         controlsAction.Text = runtime is not null && (profileError is not null || conflict || missing) ? "Review controls" : "Test controller";
     }
 
@@ -302,39 +321,60 @@ internal sealed partial class LauncherWindow
 
     private sealed class SetupRows : TableLayoutPanel
     {
-        public SetupRows(params (string Title, Label Description, Control? Action)[] rows)
+        public SetupRows(params (StatusDot Dot, string Title, Label Description, Control? Action)[] rows)
         {
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             Margin = Padding.Empty;
-            ColumnCount = 2;
+            ColumnCount = 3;
             RowCount = rows.Length;
+            DoubleBuffered = true;
+            ColumnStyles.Add(new(SizeType.AutoSize));
             ColumnStyles.Add(new(SizeType.Percent, 100));
             ColumnStyles.Add(new(SizeType.AutoSize));
             for (int index = 0; index < rows.Length; index++)
             {
-                var (title, description, action) = rows[index];
+                var (dot, title, description, action) = rows[index];
                 RowStyles.Add(new(SizeType.AutoSize));
+                int top = index == 0 ? 2 : 12;
+                dot.Margin = new(2, top + 7, 12, 0);
+                dot.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+                Controls.Add(dot, 0, index);
                 var label = Caption(title);
                 label.Font = new("Segoe UI Semibold", 11);
                 label.ForeColor = CockpitTheme.Text;
-                label.Margin = new(2, 4, 3, 0);
-                description.Margin = new(2, 0, 8, 6);
+                label.Margin = new(0, top, 3, 0);
+                description.Margin = new(0, 1, 8, 10);
                 var stack = new FlowLayoutPanel
                 {
                     AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.TopDown,
                     Margin = Padding.Empty, Dock = DockStyle.Fill
                 };
                 stack.Controls.AddRange([label, description]);
-                Controls.Add(stack, 0, index);
+                Controls.Add(stack, 1, index);
                 if (action is not null)
                 {
                     action.Anchor = AnchorStyles.Right;
-                    Controls.Add(action, 1, index);
+                    Controls.Add(action, 2, index);
                 }
                 stack.SizeChanged += (_, _) => FitLabels(stack);
             }
         }
 
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (CockpitTheme.HighContrast || RowCount < 2)
+                return;
+            // Hairlines between steps keep the checklist scannable without boxing each row.
+            using var rule = new Pen(Color.FromArgb(50, 56, 64));
+            int y = 0;
+            var heights = GetRowHeights();
+            for (int index = 0; index < heights.Length - 1; index++)
+            {
+                y += heights[index];
+                e.Graphics.DrawLine(rule, 0, y, Width, y);
+            }
+        }
     }
 }

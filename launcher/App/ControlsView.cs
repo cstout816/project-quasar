@@ -58,8 +58,8 @@ internal sealed partial class LauncherWindow
             ColumnCount = 2, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = Padding.Empty
         };
-        lists.ColumnStyles.Add(new(SizeType.Percent, 48));
-        lists.ColumnStyles.Add(new(SizeType.Percent, 52));
+        lists.ColumnStyles.Add(new(SizeType.Percent, 56));
+        lists.ColumnStyles.Add(new(SizeType.Percent, 44));
         lists.Controls.Add(Stack("Cockpit actions", actions), 0, 0);
         lists.Controls.Add(Stack("Assigned inputs", bindings), 1, 0);
         var editor = Module("Bindings",
@@ -75,7 +75,7 @@ internal sealed partial class LauncherWindow
             int available = Math.Max(1, editor.ClientSize.Width - editor.Padding.Horizontal - 4);
             var listSize = new Size(available, 0);
             lists.MaximumSize = lists.MinimumSize = listSize;
-            int first = (int)(available * 0.48);
+            int first = (int)(available * 0.56);
             int gutter = CockpitTheme.Logical(editor, 13);
             actions.Width = Math.Max(1, first - gutter);
             bindings.Width = Math.Max(1, available - first - gutter);

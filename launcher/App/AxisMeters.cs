@@ -59,27 +59,43 @@ internal sealed class AxisMeters : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using var track = new SolidBrush(CockpitTheme.Field);
-        using var fill = new SolidBrush(CockpitTheme.Ready);
-        using var tick = new Pen(CockpitTheme.Muted);
+        bool plain = CockpitTheme.HighContrast;
+        using var track = new SolidBrush(plain ? SystemColors.Window : Color.FromArgb(44, 49, 57));
+        using var axisFill = new SolidBrush(plain ? SystemColors.Highlight : CockpitTheme.Ready);
+        using var pedalFill = new SolidBrush(plain ? SystemColors.Highlight : CockpitTheme.Amber);
+        using var tick = new Pen(plain ? SystemColors.WindowText : Color.FromArgb(120, CockpitTheme.Muted));
+        using var outline = new Pen(SystemColors.WindowText);
         int row = Math.Max(1, Height / Names.Length);
         int textWidth = CockpitTheme.Logical(this, 88);
-        int scaleWidth = Math.Max(1, Width - textWidth - CockpitTheme.Logical(this, 44));
+        int scaleWidth = Math.Max(1, Width - textWidth - CockpitTheme.Logical(this, 48));
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         for (var index = 0; index < Names.Length; index++)
         {
             int top = row * index;
-            int barHeight = Math.Max(2, row / 3);
+            int barHeight = Math.Max(4, row * 2 / 5);
             var bar = new Rectangle(textWidth, top + (row - barHeight) / 2, scaleWidth, barHeight);
-            e.Graphics.FillRectangle(track, bar);
-            int zero = index < 5 ? bar.X + bar.Width / 2 : bar.X;
-            int end = zero + (index < 5 ? bar.Width / 2 : bar.Width) * values[index] / 100;
+            using (var trackShape = CockpitTheme.Rounded(bar, barHeight / 2))
+            {
+                e.Graphics.FillPath(track, trackShape);
+                if (plain)
+                    e.Graphics.DrawPath(outline, trackShape);
+            }
+            bool centered = index < 5;
+            int zero = centered ? bar.X + bar.Width / 2 : bar.X;
+            int end = zero + (centered ? bar.Width / 2 : bar.Width) * values[index] / 100;
             if (end != zero)
-                e.Graphics.FillRectangle(fill, Math.Min(zero, end), bar.Y, Math.Abs(end - zero), bar.Height);
-            e.Graphics.DrawLine(tick, zero, bar.Y, zero, bar.Bottom - 1);
+            {
+                var level = new Rectangle(Math.Min(zero, end), bar.Y, Math.Max(1, Math.Abs(end - zero)), bar.Height);
+                using var levelShape = CockpitTheme.Rounded(level, barHeight / 2);
+                e.Graphics.FillPath(centered ? axisFill : pedalFill, levelShape);
+            }
+            if (centered)
+                e.Graphics.DrawLine(tick, zero, bar.Y - 2, zero, bar.Bottom + 1);
             TextRenderer.DrawText(e.Graphics, Names[index], Font, new Rectangle(0, top, textWidth, row), CockpitTheme.Muted, flags);
             TextRenderer.DrawText(e.Graphics, $"{values[index]}%", Font,
-                new Rectangle(bar.Right, top, Math.Max(0, Width - bar.Right), row), CockpitTheme.Text, flags | TextFormatFlags.Right);
+                new Rectangle(bar.Right, top, Math.Max(0, Width - bar.Right), row),
+                values[index] == 0 ? CockpitTheme.Muted : CockpitTheme.Text, flags | TextFormatFlags.Right);
         }
     }
 }
