@@ -1,8 +1,8 @@
 # README media
 
-`quasar-banner.svg` is an original vector banner created for this repository. It contains no game artwork or extracted assets.
+`quasar-banner.jpg` (2560×800) was rendered on December 14, 2026 from an HTML layout that combines the title, status tags and the original hangar illustration used by the launcher (`launcher/App/HangarWalker.jpg`). It contains no game artwork or extracted assets. Update its status tags when the project state changes.
 
-The launcher PNGs are unedited local WinForms UI captures copied from `launcher/artifacts/hangar-art/screenshots/` on November 28, 2026:
+The launcher PNGs are unedited local WinForms UI captures refreshed after the December 2026 launcher visual overhaul (hangar hero, status lights, view icons):
 
 | Published file | Source capture |
 | --- | --- |
