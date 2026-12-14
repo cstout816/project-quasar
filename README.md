@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/media/quasar-banner.svg" alt="Project Quasar. Steel Battalion preservation for Windows. Return to the cockpit." width="100%" />
+<img src="docs/media/quasar-banner.jpg" alt="Project Quasar banner: the title and the line Return to the cockpit beside the project's original hangar illustration of an armored walker, with status tags for reaching Mission 00, the Windows launcher and the Vulkan renderer in progress." width="100%" />
 
 **The original Steel Battalion. A native Windows future.**
 
@@ -15,7 +15,7 @@ A community preservation project bringing the 2002 Xbox classic to PC through st
 </div>
 
 > [!IMPORTANT]
-> **Experimental development. No playable release yet.** The Windows build reaches Mission 00, starts the VT and accepts driving and weapon inputs. Performance and rendering still prevent reliable play. A launcher-compatible game runtime is pending. The screenshots below demonstrate the launcher with test fixtures, not a released game build.
+> **Experimental development. No playable release yet.** The Windows build reaches Mission 00, starts the VT and accepts driving and weapon inputs. Frame rate is the main blocker: scene drawing is moving from the CPU to Vulkan to reach 30 FPS. A launcher-compatible game runtime is pending. The screenshots below demonstrate the launcher with test fixtures, not a released game build.
 
 ## Return to the cockpit
 
@@ -28,7 +28,7 @@ The original Xbox x86 code is translated ahead of time into a Windows executable
 ## Your hangar on Windows
 
 <div align="center">
-  <a href="docs/media/launcher-play.png"><img src="docs/media/launcher-play.png" alt="Project Quasar Play screen with setup status and an original armored walker illustration" width="960" /></a>
+  <a href="docs/media/launcher-play.png"><img src="docs/media/launcher-play.png" alt="Project Quasar Play screen with the original hangar illustration behind the title, setup status lights and view icons" width="960" /></a>
   <br />
   <sub>Actual launcher capture from the local UI fixture. “Ready to play” and version 1.2.0 refer to a synthetic test runtime.</sub>
 </div>
@@ -68,13 +68,13 @@ The original Xbox x86 code is translated ahead of time into a Windows executable
 | Native execution | Local Windows AOT builds reach the original Mission 00 cockpit. | Reliable end-to-end campaign play. |
 | Startup and driving | Hatch, Ignition, five startup switches, Start, gears, throttle, steering and brake responded through mapped controls. | Broader gameplay and physical-controller validation. |
 | Camera and weapons | Pan, recenter and zoom responded. A target marker stayed on a contact after lock input; a main-weapon shot consumed ammunition and showed reload. | Confirmed hits, enemy defeat and completed objectives. |
-| Rendering | Running cockpit instruments, terrain, mission clock and targeting display are visible. | Remaining artifacts and full-scene GPU rendering. |
-| Performance | Two matched 640×480 running-cockpit samples measured about **2.87 FPS** on the test host. | Responsive, measured **30 FPS** as the immediate playability target. |
+| Rendering | Running cockpit instruments, terrain, mission clock and targeting display are visible. Vulkan presentation works. | Remaining artifacts and full-scene GPU rendering (in progress). |
+| Performance | Two matched 640×480 running-cockpit samples measured about **2.87 FPS** on the test host. Later local builds measured about 6 FPS while driving; that run is not yet in the repository's evidence. | Responsive, measured **30 FPS** as the immediate playability target. |
 | Saves | A newly created pilot reloaded after restarting. | Verified mission-win progression after restart. |
 | Mission 00 | Entry, startup and driving demonstrated. | **0 of 2 required completions** on one candidate, with genuine results and saved progression. |
 | Audio | Guest DSP and audio integration remain under investigation. | Verified audible output and reliable playback. |
 
-General scene rasterization currently runs on CPU workers. GPU presentation and a narrow splash draw have been demonstrated; that does not establish GPU acceleration for the mission scene. The reported FPS is a local diagnostic measurement, not a hardware requirement or performance promise.
+General scene rasterization currently runs on CPU workers. GPU presentation and a narrow splash draw have been demonstrated; moving mission-scene drawing, vertex work and interrupt handling to a faster path is the active work toward 30 FPS. The reported FPS is a local diagnostic measurement, not a hardware requirement or performance promise.
 
 [Current project progress](docs/PROJECT_STATUS.md) · [Detailed development tracker](docs/DEVELOPMENT_STATUS.md)
 
