@@ -8,8 +8,10 @@ public sealed record ProfileLibrary(int Schema, Guid Selected, NamedProfile[] En
     [System.Text.Json.Serialization.JsonIgnore]
     public NamedProfile Active => Entries.Single(entry => entry.Id == Selected);
 
-    public static ProfileLibrary Load(string catalog, string legacy)
+    public static ProfileLibrary Load(string catalog, string legacy, string? previousCatalog = null)
     {
+        if (!File.Exists(catalog) && previousCatalog is not null && File.Exists(previousCatalog))
+            catalog = previousCatalog;
         if (!File.Exists(catalog))
             return Empty(File.Exists(legacy) ? InputProfile.Load(legacy) : InputProfile.Keyboard());
         return Storage.Read<ProfileLibrary>(catalog, 8 * 1024 * 1024).Validate();

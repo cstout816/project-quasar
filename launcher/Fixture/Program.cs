@@ -7,9 +7,12 @@ if (args is ["--installation", var root, ..])
     Storage.Write(Path.Combine(root, "observed.json"), new Observation(Environment.ProcessId, slot, version));
     var hold = Path.Combine(root, "hold-baseline-fixture");
     var readyIndex = Array.IndexOf(args, "--ready-file");
-    if (slot == "bundled" && readyIndex < 0)
+    if (slot == "bundled" && readyIndex < 0 && File.Exists(hold))
+    {
         for (int tries = 0; tries < 200 && File.Exists(hold); tries++)
             await Task.Delay(50);
+        Environment.ExitCode = Installation.RestartRequested;
+    }
     if (readyIndex >= 0)
     {
         if (File.Exists(Path.Combine(root, "interrupt-fixture")))

@@ -7,12 +7,12 @@ internal static class Program
     public static int Main(string[] args)
     {
         var root = AppContext.BaseDirectory;
-        using var lease = new FileStream(Path.Combine(root, "bootstrap.lock"), FileMode.OpenOrCreate,
-            FileAccess.ReadWrite, FileShare.ReadWrite);
-        try { lease.Lock(0, 1); }
-        catch (IOException) { return 0; }
         try
         {
+            using var lease = new FileStream(Path.Combine(root, "bootstrap.lock"), FileMode.OpenOrCreate,
+                FileAccess.ReadWrite, FileShare.ReadWrite);
+            try { lease.Lock(0, 1); }
+            catch (IOException) { return 0; }
             var install = new Installation(root);
             var overrideRoot = args switch
             {
@@ -21,9 +21,10 @@ internal static class Program
                 _ => throw new InvalidDataException("Usage: ProjectQuasar.exe [--user-root <absolute path>]")
             };
             var userRoot = LauncherPaths.ResolveUserRoot(overrideRoot, root);
+            int exitCode;
             do
             {
-                var runtimeRunning = RuntimeLease.IsRunning(userRoot);
+                var runtimeRunning = RuntimeLease.IsRunning(userRoot) || RuntimeLease.IsRunning(root);
                 var state = runtimeRunning ? install.Read() : install.Begin();
                 if (runtimeRunning)
                 {
@@ -33,7 +34,7 @@ internal static class Program
                 }
                 if (state.Trial is not null)
                 {
-                    if (StartTrial(install, state.Trial, overrideRoot))
+                    if (StartTrial(install, state.Trial, overrideRoot, out exitCode))
                         continue;
                     MessageBox.Show("The update did not start successfully. The last working version will open.",
                         "Project Quasar", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -41,7 +42,8 @@ internal static class Program
 
                 using var process = Start(install, install.Read().Active, overrideRoot: overrideRoot);
                 process.WaitForExit();
-            } while (install.Read().Pending is not null);
+                exitCode = process.ExitCode;
+            } while (exitCode == Installation.RestartRequested && install.Read().Pending is not null);
             return 0;
         }
         catch (Exception error)
@@ -51,8 +53,9 @@ internal static class Program
         }
     }
 
-    private static bool StartTrial(Installation install, Slots trial, string? overrideRoot)
+    private static bool StartTrial(Installation install, Slots trial, string? overrideRoot, out int exitCode)
     {
+        exitCode = 0;
         var readyFile = Path.Combine(install.Root, $"ready-{Guid.NewGuid():N}.json");
         Process? process = null;
         bool healthy = false;
@@ -70,6 +73,7 @@ internal static class Program
                 install.FinishTrial(true);
                 healthy = true;
                 process.WaitForExit();
+                exitCode = process.ExitCode;
                 return true;
             }
         }

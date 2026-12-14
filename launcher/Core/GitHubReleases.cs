@@ -29,8 +29,18 @@ public sealed class GitHubReleases : IDisposable
         if (publicKey is null)
             throw new InvalidOperationException("This launcher has no embedded release key. Signed GitHub updates are unavailable.");
         using var response = new MemoryStream();
-        await Download(new Uri(Api), response, 1024 * 1024, token);
+        try
+        {
+            await Download(new Uri(Api), response, 1024 * 1024, token);
+        }
+        catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.NotFound)
+        {
+            throw new InvalidOperationException("No published stable Project Quasar release is available yet.", error);
+        }
         using var listing = JsonDocument.Parse(response.ToArray());
+        if ((listing.RootElement.TryGetProperty("prerelease", out var prerelease) && prerelease.ValueKind == JsonValueKind.True) ||
+            (listing.RootElement.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True))
+            throw new InvalidDataException("Only published stable Project Quasar releases are eligible.");
         var assets = new Dictionary<string, Uri>(StringComparer.Ordinal);
         foreach (var item in listing.RootElement.GetProperty("assets").EnumerateArray())
         {

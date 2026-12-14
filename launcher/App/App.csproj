@@ -10,4 +10,5 @@
   <ItemGroup><ProjectReference Include="../Core/Core.csproj" /></ItemGroup>
   <ItemGroup><InternalsVisibleTo Include="Tests" /></ItemGroup>
   <ItemGroup><EmbeddedResource Include="Quasar.ico" LogicalName="Quasar.Icon" /></ItemGroup>
+  <ItemGroup><EmbeddedResource Include="HangarWalker.jpg" LogicalName="Quasar.HangarWalker" /></ItemGroup>
 </Project>

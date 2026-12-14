@@ -39,7 +39,20 @@ public static class Storage
                 JsonSerializer.Serialize(stream, value, Json);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, path, overwrite: true);
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temporary, path, overwrite: true);
+                    break;
+                }
+                // On Windows, a reader can temporarily prevent replacing the destination file.
+                catch (Exception error) when (attempt < 8 && OperatingSystem.IsWindows() &&
+                    error is IOException or UnauthorizedAccessException && (error.HResult & 0xffff) is 5 or 32 or 33)
+                {
+                    Thread.Sleep(25);
+                }
+            }
         }
         finally
         {

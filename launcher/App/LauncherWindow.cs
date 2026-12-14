@@ -11,14 +11,11 @@ internal sealed partial class LauncherWindow : Form
     private readonly Func<IInputSource> createDevices;
     private readonly Version version = RuntimeManifest.Installed(typeof(LauncherWindow).Assembly);
     private readonly CockpitPages tabs = new();
-    private readonly Label summary = Caption(), issues = Caption(), runtimeSource = Caption(), dataPath = Caption();
-    private readonly FlowLayoutPanel setupActions = Row();
-    private readonly CockpitButton play = new() { Text = "Launch game", IsPrimary = true };
-    private readonly CockpitButton selectImage = new() { Text = "Select image…" };
+    private readonly CockpitButton play = new() { Text = "Play", IsPrimary = true };
     private readonly Label status = new()
     {
-        Dock = DockStyle.Bottom, Height = 34, Padding = new(24, 0, 24, 0),
-        TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true,
+        Dock = DockStyle.Bottom, Height = 33, Padding = new(22, 0, 22, 0),
+        TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Visible = false,
         BackColor = CockpitTheme.Field, ForeColor = CockpitTheme.Muted, AccessibleName = "Launcher status"
     };
     private readonly CancellationTokenSource closing = new();
@@ -30,6 +27,7 @@ internal sealed partial class LauncherWindow : Form
     private Process? child;
     private string? settingsError, profileError;
     private bool refreshing;
+    internal static Size InitialClientSize => new(1010, 670);
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal int? FixtureDpi { get; set; }
 
@@ -40,22 +38,20 @@ internal sealed partial class LauncherWindow : Form
         this.installation = installation;
         this.createDevices = createDevices ?? (() => new Devices());
         settingsFile = Path.Combine(userRoot, "settings.json");
-        profileFile = Path.Combine(userRoot, "profiles", "active.json");
-        profileCatalog = Path.Combine(userRoot, "profiles", "library.json");
+        profileFile = Path.Combine(userRoot, "profiles", "launch.json");
+        profileCatalog = Path.Combine(userRoot, "profiles", "library-v2.json");
         Text = "Project Quasar";
         Icon = QuasarMark.LoadIcon();
-        Font = new("Segoe UI", 10);
+        Font = new("Segoe UI", 11);
         BackColor = CockpitTheme.Background;
         ForeColor = CockpitTheme.Text;
-        ClientSize = new(1080, 735);
-        MinimumSize = new(700, 460);
+        ClientSize = InitialClientSize;
+        MinimumSize = new(700, 485);
         StartPosition = FormStartPosition.CenterScreen;
 
         Controls.Add(tabs);
         Controls.Add(status);
-        Controls.Add(new CockpitHeader());
         HandleCreated += (_, _) => CockpitTheme.StyleWindowFrame(Handle);
-        status.Text = $"Player data   •   {userRoot}";
         LoadSettings();
         BuildPlay();
         BuildControls();
@@ -68,12 +64,14 @@ internal sealed partial class LauncherWindow : Form
         ResumeLayout(true);
         Shown += async (_, _) =>
         {
+            UpdatePreviewState();
             var workArea = Screen.FromControl(this).WorkingArea;
             if (Width > workArea.Width || Height > workArea.Height)
                 Size = new(Math.Min(Width, workArea.Width), Math.Min(Height, workArea.Height));
             if (settings.AutomaticChecks && installUpdates.Enabled)
                 await CheckUpdates();
         };
+        Resize += (_, _) => UpdatePreviewState();
         FormClosing += (_, e) =>
         {
             if (child is { HasExited: false } || updateBusy)
@@ -93,6 +91,23 @@ internal sealed partial class LauncherWindow : Form
         };
     }
 
+    protected override void WndProc(ref Message message)
+    {
+        const int deviceChange = 0x0219;
+        if (message.Msg == deviceChange && message.WParam.ToInt64() is 7 or 0x8000 or 0x8004)
+            devices?.InvalidateVolatileIdentity();
+        base.WndProc(ref message);
+        if (message.Msg is 0x001A or 0x0015 or 0x031A && IsHandleCreated && CockpitTheme.ReloadPreferences())
+        {
+            BackColor = CockpitTheme.Background;
+            ForeColor = CockpitTheme.Text;
+            status.BackColor = CockpitTheme.Field;
+            CockpitTheme.StyleWindowFrame(Handle);
+            CockpitTheme.Skin(this, initialize: false);
+            Invalidate(true);
+        }
+    }
+
     private void LoadSettings()
     {
         try { settings = Settings.Load(settingsFile); }
@@ -103,7 +118,8 @@ internal sealed partial class LauncherWindow : Form
 
         try
         {
-            profiles = ProfileLibrary.Load(profileCatalog, profileFile);
+            profiles = ProfileLibrary.Load(profileCatalog, Path.Combine(userRoot, "profiles", "active.json"),
+                Path.Combine(userRoot, "profiles", "library.json"));
             profile = profiles.Active.Profile;
         }
         catch (Exception error) when (IsUserError(error))
@@ -112,124 +128,19 @@ internal sealed partial class LauncherWindow : Form
         }
     }
 
-    private void BuildPlay()
-    {
-        var panel = Page("Play");
-        summary.Font = new("Consolas", 10);
-        var launchCard = Module("Steel Battalion", summary, issues, setupActions,
-            Row(play, Button("Recheck setup", RefreshSetup)));
-        panel.Controls.Add(Split(59, launchCard, new TacticalDisplay()));
-        selectImage.Click += (_, _) => Run(PickImage);
-        var gameData = Module("Game data",
-            Caption("Select your own legally obtained Steel Battalion image or extracted game directory."),
-            dataPath, Row(selectImage, Button("Select folder…", PickFolder)));
-        var runtimeSettings = Module("Runtime", runtimeSource,
-            Row(Button("Local runtime…", PickRuntime),
-                Button("Use installed runtime", () => ChangeSettings(settings with { DevelopmentManifest = "" }))));
-        panel.Controls.Add(Split(50, gameData, runtimeSettings));
-        panel.Controls.Add(Row(Button("Reset launcher settings…", Reset)));
-        play.Click += async (_, _) => await Launch();
-    }
-
-    private void RefreshSetup()
-    {
-        var blockers = new List<string>();
-        var actions = new Dictionary<string, Action>();
-        void Block(string message, string label, Action action)
-        {
-            blockers.Add(message);
-            actions.TryAdd(label, action);
-        }
-        if (settingsError is not null)
-            Block(settingsError, "Reset launcher settings…", Reset);
-        runtime = null;
-        manifestPath = null;
-        var useLocal = !string.IsNullOrEmpty(settings.DevelopmentManifest);
-        try
-        {
-            var pair = installation?.RunningPair;
-            manifestPath = useLocal ? settings.DevelopmentManifest : pair is null ? null : installation!.RuntimePath(pair);
-            if (manifestPath is null)
-                throw new InvalidDataException("Install a supported runtime or select a local development manifest.");
-            var selected = RuntimeManifest.Load(manifestPath, version);
-            if (!useLocal && pair?.MinimumRuntime is string min &&
-                !RuntimeManifest.InRange(Version.Parse(selected.Version), min, pair.MaximumRuntimeExclusive!))
-                throw new InvalidDataException("The installed runtime is outside the launcher compatibility range.");
-            runtime = selected;
-        }
-        catch (Exception error) when (IsUserError(error))
-        {
-            Block(error.Message, "Choose local runtime…", PickRuntime);
-            if (installation is not null && publicKey is not null)
-                actions.TryAdd("Manage runtime in Updates", () => tabs.SelectedIndex = 3);
-        }
-
-        try
-        {
-            if (runtime is not null && manifestPath is not null)
-                RuntimeLaunch.Prepare(manifestPath, runtime, settings.GameData, userRoot, profileFile,
-                    settings.Graphics ?? Graphics.Original, ApplicationRoots());
-            else
-                GameData.Validate(settings.GameData);
-        }
-        catch (Exception error) when (IsUserError(error))
-        {
-            Block($"Game setup: {error.Message}", "Choose game data", () =>
-            {
-                selectImage.Focus();
-                ((FlowLayoutPanel)tabs.TabPages[0]).ScrollControlIntoView(selectImage);
-            });
-        }
-
-        if (runtime?.Supports("input-profile-v1") == true)
-        {
-            if (profileError is not null) Block(profileError, "Open Controls", () => tabs.SelectedIndex = 1);
-            if (profile.Conflicts().Length > 0) Block("The active profile has conflicting bindings.", "Open Controls", () => tabs.SelectedIndex = 1);
-        }
-        if (child is { HasExited: false } || RuntimeLease.IsRunning(userRoot))
-            Block("The runtime is running. Close its window before launching again.", "Recheck runtime", RefreshSetup);
-        if (applyingUpdate)
-            Block("Wait for the update to finish staging before launching.", "View update progress", () => tabs.SelectedIndex = 3);
-        summary.Text = $"Launcher {version}  /  Runtime {runtime?.Version ?? "unavailable"}\nProfile  {profile.Name}";
-        dataPath.Text = string.IsNullOrWhiteSpace(settings.GameData) ? "Game data has not been selected." : settings.GameData;
-        var capabilities = runtime?.Capabilities.Length > 0 ? string.Join(", ", runtime.Capabilities) : "None";
-        runtimeSource.Text = (useLocal ? "Local development" : "Installed runtime") +
-            (manifestPath is null ? "" : $" — {manifestPath}") + $"\nDeclared capabilities: {capabilities}";
-        issues.Text = blockers.Count == 0 ? "Ready to play." : string.Join("\n", blockers.Distinct().Select(issue => "• " + issue));
-        issues.ForeColor = blockers.Count == 0 ? CockpitTheme.Ready : CockpitTheme.Alert;
-        play.Enabled = blockers.Count == 0;
-        if (!setupActions.Controls.Cast<Control>().Select(control => control.Text).SequenceEqual(actions.Keys))
-        {
-            setupActions.SuspendLayout();
-            foreach (Control control in setupActions.Controls.Cast<Control>().ToArray())
-                control.Dispose();
-            foreach (var (label, action) in actions)
-            {
-                var button = Button(label, action);
-                setupActions.Controls.Add(button);
-                button.ApplyStyle();
-            }
-            setupActions.ResumeLayout();
-        }
-        setupActions.Visible = actions.Count > 0;
-        RefreshGraphics();
-        RefreshUpdates();
-        profileUse.Text = runtime?.Supports("input-profile-v1") == true
-            ? "The selected runtime declares support for this profile."
-            : "Launcher preview only until a compatible runtime consumes input-profile-v1.";
-    }
-
     private string[] ApplicationRoots() => installation is null ? [AppContext.BaseDirectory] : [installation.Root];
 
     private async Task Launch()
     {
-        RefreshSetup();
-        if (!play.Enabled || runtime is null || manifestPath is null)
+        var info = UpdateSetup();
+        if (nextPlayAction != PlayAction.Launch || runtime is null || info is null)
+        {
+            if (nextPlayAction is PlayAction.Choose or PlayAction.Find)
+                Run(ChooseGameData);
             return;
+        }
         try
         {
-            var info = RuntimeLaunch.Prepare(manifestPath, runtime, settings.GameData, userRoot, profileFile,
-                settings.Graphics ?? Graphics.Original, ApplicationRoots());
             Directory.CreateDirectory(Path.Combine(userRoot, "Saves"));
             if (runtime.Supports("input-profile-v1"))
                 Storage.Write(profileFile, profile.Validate());
@@ -239,20 +150,32 @@ internal sealed partial class LauncherWindow : Form
             try
             {
                 if (!started.HasExited)
+                {
                     RuntimeLease.Save(userRoot, started);
+                    if (installation is not null)
+                        RuntimeLease.Save(installation.Root, started);
+                }
             }
             catch (Exception error) when (IsUserError(error))
             {
-                Notify($"Could not record runtime process: {error.Message}");
+                ReportError($"Could not record runtime process: {error.Message}",
+                    "The runtime process could not be tracked. Close it before trying to launch again.");
                 await started.WaitForExitAsync();
                 return;
             }
             RefreshSetup();
-            Notify("Runtime started.");
+            Notify("Steel Battalion is running.");
             await started.WaitForExitAsync();
-            Notify($"Runtime exited with code {started.ExitCode}.");
+            if (started.ExitCode == 0)
+                Notify("Steel Battalion closed.");
+            else
+                ReportError($"Runtime exited with code {started.ExitCode}.",
+                    "The game closed unexpectedly. Check the installed game build before trying again.");
         }
-        catch (Exception error) when (IsUserError(error)) { Notify(error.Message); }
+        catch (Exception error) when (IsUserError(error))
+        {
+            ReportError(error.Message, "The runtime could not start. Recheck game data and runtime setup.");
+        }
         finally
         {
             child = null;
@@ -264,6 +187,7 @@ internal sealed partial class LauncherWindow : Form
     private void PickImage()
     {
         using var picker = new OpenFileDialog { Filter = "Xbox disc images (*.iso;*.xiso)|*.iso;*.xiso" };
+        picker.InitialDirectory = PreviousDirectory(settings.GameData);
         if (picker.ShowDialog(this) == DialogResult.OK)
             SelectData(picker.FileName);
     }
@@ -271,20 +195,29 @@ internal sealed partial class LauncherWindow : Form
     private void PickFolder()
     {
         using var picker = new FolderBrowserDialog { Description = "Select the extracted game directory.", UseDescriptionForTitle = true };
+        picker.SelectedPath = PreviousDirectory(settings.GameData);
         if (picker.ShowDialog(this) == DialogResult.OK)
             SelectData(picker.SelectedPath);
     }
 
     private void SelectData(string path) => Run(() =>
     {
-        var format = GameData.Validate(path);
+        GameData.Validate(path);
+        Storage.RequireOrdinaryPath(path);
+        if (settingsError is not null)
+            throw new InvalidOperationException("Reset launcher settings before saving setup changes.");
+        if (ApplicationRoots().Any(root => Storage.Under(root, path) || Directory.Exists(path) && Storage.Under(path, root)) ||
+            manifestPath is not null && (Storage.Under(Path.GetDirectoryName(manifestPath)!, path) ||
+                Directory.Exists(path) && Storage.Under(path, Path.GetDirectoryName(manifestPath)!)))
+            throw new InvalidDataException("Choose game data outside the launcher and runtime directories.");
         ChangeSettings(settings with { GameData = path });
-        Notify($"Validated Steel Battalion title and {format} layout.");
-    });
+        Notify("Steel Battalion game files found.");
+    }, "The selected game data could not be saved. Choose a valid Steel Battalion image or extracted folder outside the installation.");
 
     private void PickRuntime()
     {
         using var picker = new OpenFileDialog { Filter = "Quasar runtime manifest (*.json)|*.json" };
+        picker.InitialDirectory = PreviousDirectory(settings.DevelopmentManifest);
         if (picker.ShowDialog(this) != DialogResult.OK)
             return;
         Run(() =>
@@ -293,7 +226,7 @@ internal sealed partial class LauncherWindow : Form
             if (MessageBox.Show(this, "A local development runtime runs with your Windows account. Select only a build you trust.",
                 "Use this development runtime?", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK)
                 ChangeSettings(settings with { DevelopmentManifest = picker.FileName });
-        });
+        }, "The selected runtime could not be used. Choose a compatible Quasar runtime.");
     }
 
     private void Reset()
@@ -325,10 +258,10 @@ internal sealed partial class LauncherWindow : Form
         RefreshSetup();
     }
 
-    private void Run(Action action)
+    private void Run(Action action, string guidance = "The launcher could not complete that action. Check the status message and try again.")
     {
         try { action(); }
-        catch (Exception error) when (IsUserError(error)) { Notify(error.Message); }
+        catch (Exception error) when (IsUserError(error)) { ReportError(error.Message, guidance); }
     }
 
     private static bool IsUserError(Exception e) =>
@@ -336,26 +269,38 @@ internal sealed partial class LauncherWindow : Form
         or KeyNotFoundException or Win32Exception or BadImageFormatException or System.Security.Cryptography.CryptographicException
         or System.Net.Http.HttpRequestException or OperationCanceledException;
 
-    private void Notify(string message) => status.Text = message;
+    private void Notify(string message)
+    {
+        status.Text = message;
+        status.AccessibleDescription = message;
+        status.Visible = message.Length > 0;
+    }
 
     private FlowLayoutPanel Page(string name)
     {
         var panel = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
-            AutoScroll = true, Padding = new(19, 15, 19, 12), BackColor = CockpitTheme.Background
+            AutoScroll = true, Padding = new(25, 25, 22, 13), BackColor = CockpitTheme.Background
         };
+        int widthApplied = -1, scaleApplied = -1;
+        panel.ControlAdded += (_, _) => widthApplied = -1;
         panel.Layout += (_, _) =>
         {
-            int width = Math.Max(1, panel.ClientSize.Width - panel.Padding.Horizontal -
-                CockpitTheme.Logical(panel, 18));
+            int scale = CockpitTheme.Logical(panel, 18);
+            int width = Math.Max(1, panel.ClientSize.Width - panel.Padding.Horizontal - scale);
+            if (widthApplied == width && scaleApplied == scale)
+                return;
+            widthApplied = width;
+            scaleApplied = scale;
             foreach (var child in panel.Controls.Cast<Control>().Where(child => child is ModulePanel or ResponsiveSplit))
             {
                 if (child is ResponsiveSplit split)
                     split.Arrange(width);
                 child.MinimumSize = new(width, 0);
                 child.MaximumSize = new(width, 0);
-                FitLabels(child);
+                if (child is not ModulePanel { Hero: true })
+                    FitLabels(child);
             }
         };
         tabs.Add(name, panel);
@@ -372,6 +317,13 @@ internal sealed partial class LauncherWindow : Form
     {
         Text = text, AutoSize = true, Font = new("Segoe UI Semibold", 14),
         ForeColor = CockpitTheme.Text, Margin = new(3, 0, 3, 6), UseMnemonic = false
+    };
+
+    private static Label PageTitle(string text) => new()
+    {
+        Text = text, AutoSize = true, Font = new("Segoe UI Semibold", 25),
+        ForeColor = CockpitTheme.Text, Margin = new(2, 0, 2, 14), UseMnemonic = false,
+        AccessibleRole = AccessibleRole.StaticText
     };
 
     private CockpitButton Button(string text, Action action)
@@ -397,13 +349,19 @@ internal sealed partial class LauncherWindow : Form
         return module;
     }
 
-    private static ResponsiveSplit Split(float leftShare, Control left, Control right) => new(leftShare, left, right);
+    private static ResponsiveSplit Split(float leftShare, Control left, Control right, int inlineWidth = 770) =>
+        new(leftShare, left, right, inlineWidth);
 
     private static void FitLabels(Control container)
     {
         if (container.Width <= container.Padding.Horizontal + 20)
             return;
-        foreach (var control in container.Controls.Cast<Control>().Where(control => control is Label or FlowLayoutPanel))
-            control.MaximumSize = new(Math.Max(1, container.Width - container.Padding.Horizontal - control.Margin.Horizontal - 4), 0);
+        foreach (var control in container.Controls.Cast<Control>().Where(control => control is Label or FlowLayoutPanel or SetupRows))
+        {
+            var size = new Size(Math.Max(1, container.Width - container.Padding.Horizontal - control.Margin.Horizontal - 4), 0);
+            control.MaximumSize = size;
+            if (control is SetupRows)
+                control.MinimumSize = size;
+        }
     }
 }

@@ -29,16 +29,10 @@ internal sealed class AxisMeters : Control
         var changed = false;
         for (var index = 0; index < values.Length; index++)
         {
-            int raw = BinaryPrimitives.ReadUInt16LittleEndian(report[(8 + index * 2)..]);
-            int position = index switch
-            {
-                < 2 => (raw - 32768) * 100 / 32768,
-                < 5 => unchecked((short)raw) * 100 / 32767,
-                _ => raw * 100 / 65280
-            };
+            int position = Position(report, index);
             if (position == values[index])
                 continue;
-            values[index] = Math.Clamp(position, -100, 100);
+            values[index] = position;
             changed = true;
         }
         if (changed)
@@ -48,16 +42,28 @@ internal sealed class AxisMeters : Control
         }
     }
 
+    internal static int Position(ReadOnlySpan<byte> report, int index)
+    {
+        int raw = BinaryPrimitives.ReadUInt16LittleEndian(report[(8 + index * 2)..]);
+        int position = index switch
+        {
+            < 2 => (raw - 32768) * 100 / 32768,
+            < 5 => unchecked((short)raw) * 100 / 32767,
+            _ => raw * 100 / 65280
+        };
+        return Math.Clamp(position, -100, 100);
+    }
+
     private void Describe() => AccessibleDescription = string.Join(", ", Names.Zip(values, (name, value) => $"{name} {value}%"));
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         using var track = new SolidBrush(CockpitTheme.Field);
-        using var fill = new SolidBrush(CockpitTheme.Amber);
+        using var fill = new SolidBrush(CockpitTheme.Ready);
         using var tick = new Pen(CockpitTheme.Muted);
         int row = Math.Max(1, Height / Names.Length);
-        int textWidth = CockpitTheme.Logical(this, 82);
+        int textWidth = CockpitTheme.Logical(this, 88);
         int scaleWidth = Math.Max(1, Width - textWidth - CockpitTheme.Logical(this, 44));
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
         for (var index = 0; index < Names.Length; index++)
