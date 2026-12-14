@@ -7,10 +7,16 @@ namespace Quasar;
 
 public sealed record ReleaseManifest(int Schema, string Platform, int Contract,
     string MinimumRuntime, string MaximumRuntimeExclusive, ReleasePackage? Launcher = null, ReleasePackage? Runtime = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RuntimePatchPackage[]? RuntimePatches = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RuntimePatchPackage[]? RuntimePatches = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? MinimumBootstrap = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DistributionAsset? Setup = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DistributionAsset? Portable = null);
 
 public sealed record ReleasePackage(string Version, string Asset, long Size, long ExpandedSize, string Sha256);
+public sealed record DistributionAsset(string Version, string Asset, long Size, string Sha256);
 public sealed record UpdatePlan(ReleasePackage? Launcher, ReleasePackage? Runtime, Version LauncherVersion, Version? RuntimeVersion);
+public sealed class BootstrapUpgradeRequiredException(string requirement) : InvalidOperationException(
+    $"This update requires Project Quasar Setup or a portable bootstrap at version {requirement} or later.");
 
 public static partial class UpdateVerification
 {
@@ -41,6 +47,18 @@ public static partial class UpdateVerification
             throw new InvalidDataException("Unsupported release manifest.");
         Validate(release.Launcher, "launcher");
         Validate(release.Runtime, "runtime");
+        if (release.MinimumBootstrap is not null || release.Setup is not null || release.Portable is not null)
+        {
+            if (release.Schema != 2 || !IsCanonicalVersion(release.MinimumBootstrap))
+                throw new InvalidDataException("Invalid signed bootstrap requirements.");
+            ValidateDistribution(release.Setup, "setup", "exe");
+            ValidateDistribution(release.Portable, "portable", "zip");
+            if (release.Launcher is { } launcher &&
+                (release.Setup is not null && release.Setup.Version != launcher.Version ||
+                 release.Portable is not null && release.Portable.Version != launcher.Version ||
+                 Version.Parse(release.MinimumBootstrap!) > Version.Parse(launcher.Version)))
+                throw new InvalidDataException("Distribution versions do not match the launcher release.");
+        }
         if (release.RuntimePatches is { } patches)
         {
             if (release.Schema != 2 || release.Runtime is not { } target || patches.Length is < 1 or > 16)
@@ -56,6 +74,20 @@ public static partial class UpdateVerification
                     throw new InvalidDataException("Invalid signed runtime patch metadata.");
         }
         return release;
+    }
+
+    private static void ValidateDistribution(DistributionAsset? asset, string kind, string extension)
+    {
+        if (asset is not null && (!IsCanonicalVersion(asset.Version) ||
+            asset.Asset != $"quasar-{kind}-{asset.Version}-win-x64.{extension}" ||
+            asset.Size is <= 0 or > PackageLimit || !IsSha256(asset.Sha256)))
+            throw new InvalidDataException($"Invalid signed {kind} metadata.");
+    }
+
+    public static void VerifyDistribution(DistributionAsset asset, string path)
+    {
+        using var file = File.OpenRead(path);
+        VerifyHash(file, asset.Size, asset.Sha256);
     }
 
     private static void Validate(ReleasePackage? package, string kind)
@@ -149,9 +181,12 @@ public sealed record LauncherReady(int Pid, string Version);
 
 public sealed class Installation(string root)
 {
+    public const int RestartRequested = 42;
     public string Root { get; } = Path.GetFullPath(root);
     private string StatePath => Path.Combine(Root, "installation.json");
     private string Versions => Path.Combine(Root, "versions");
+    private string Receipts => Path.Combine(Root, "receipts");
+    public Version BootstrapVersion() => InstallerMaintenance.FileVersion(Path.Combine(Root, "ProjectQuasar.dll"));
     public InstallState Read()
     {
         var state = File.Exists(StatePath) ? Storage.Read<InstallState>(StatePath) : new(1, new());
@@ -185,6 +220,8 @@ public sealed class Installation(string root)
 
     public UpdatePlan Plan(ReleaseManifest release, Version currentLauncher, Slots active)
     {
+        if (release.MinimumBootstrap is { } minimum && BootstrapVersion() < Version.Parse(minimum))
+            throw new BootstrapUpgradeRequiredException(minimum);
         var currentRuntime = RuntimeVersion(active);
         var launcher = Advance(release.Launcher, currentLauncher);
         var runtime = Advance(release.Runtime, currentRuntime);
@@ -270,7 +307,12 @@ public sealed class Installation(string root)
         catch
         {
             foreach (var path in stagedPaths)
-                Directory.Delete(path, recursive: true);
+            {
+                var receipt = Path.Combine(Receipts, Path.GetFileName(path) + ".json");
+                if (File.Exists(receipt))
+                    File.Delete(receipt);
+                DeleteStagingDirectory(path);
+            }
             throw;
         }
     }
@@ -336,19 +378,66 @@ public sealed class Installation(string root)
         Directory.CreateDirectory(Versions);
         var name = $"{kind}-{package.Version}-{Guid.NewGuid():N}";
         var path = SlotPath(name, kind);
-        var incoming = path + ".partial";
+        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Root)) ?? Root;
+        Storage.RequireOrdinaryPath(parent);
+        Storage.RequireOrdinaryPath(Receipts);
+        var incoming = Path.Combine(parent, $".quasar-stage-{Guid.NewGuid():N}");
         try
         {
             materialize(incoming);
             Directory.Move(incoming, path);
             stagedPaths.Add(path);
+            var files = Directory.GetFiles(path).Select(file => Path.GetFileName(file)!).ToArray();
+            Storage.Write(Path.Combine(Receipts, name + ".json"), files);
             return name;
         }
-        finally
+        finally { DeleteStagingDirectory(incoming); }
+    }
+
+    internal void RemoveOwnedVersions()
+    {
+        Storage.RequireOrdinaryPath(Receipts);
+        if (!Directory.Exists(Receipts))
+            return;
+        foreach (var receipt in Directory.EnumerateFiles(Receipts, "*.json"))
         {
-            if (Directory.Exists(incoming))
-                Directory.Delete(incoming, recursive: true);
+            Storage.RequireOrdinaryPath(receipt);
+            var name = Path.GetFileNameWithoutExtension(receipt);
+            var isLauncher = name.StartsWith("launcher-", StringComparison.Ordinal);
+            var slot = SlotPath(name, isLauncher ? "launcher" : "runtime");
+            Storage.RequireOrdinaryPath(slot);
+            var files = Storage.Read<string[]>(receipt);
+            if (files is not { Length: > 0 and <= 256 } ||
+                files.Any(file => file is null || !UpdateVerification.AllowedName(file, isLauncher)))
+                throw new InvalidDataException("Invalid managed-file receipt.");
+            foreach (var file in files)
+            {
+                var path = Path.Combine(slot, file);
+                Storage.RequireOrdinaryPath(path);
+                if (Directory.Exists(slot))
+                    File.Delete(path);
+            }
+            RemoveEmpty(slot);
+            File.Delete(receipt);
         }
+        RemoveEmpty(Receipts);
+        RemoveEmpty(Versions);
+    }
+
+    private static void DeleteStagingDirectory(string path)
+    {
+        Storage.RequireOrdinaryPath(path);
+        if (!Directory.Exists(path))
+            return;
+        foreach (var file in Directory.EnumerateFiles(path))
+            File.Delete(file);
+        RemoveEmpty(path);
+    }
+
+    private static void RemoveEmpty(string path)
+    {
+        if (Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any())
+            Directory.Delete(path);
     }
 
     private string SlotPath(string name, string kind)

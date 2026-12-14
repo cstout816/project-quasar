@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text.Json.Serialization;
 
 namespace Quasar;
 
@@ -40,7 +41,9 @@ public static class Cockpit
 
 public sealed record Binding(string Action, string Device, string Control, int Direction = 0, bool Invert = false,
     double DeadZone = 0, double Minimum = -1, double Center = 0, double Maximum = 1,
-    bool Maintained = false);
+    bool Maintained = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeviceName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PedalEndpoints? Pedal = null);
 
 public sealed record InputProfile(int Schema, string Name, Binding[] Bindings)
 {
@@ -56,6 +59,8 @@ public sealed record InputProfile(int Schema, string Name, Binding[] Bindings)
             if (binding is null || action is null || string.IsNullOrWhiteSpace(binding.Device) ||
                 string.IsNullOrWhiteSpace(binding.Control) || binding.Device.Length > 100 || binding.Control.Length > 80 ||
                 binding.Direction is < -1 or > 1 || binding.DeadZone is < 0 or >= 1 ||
+                binding.DeviceName is { Length: > 160 } ||
+                binding.Pedal is { } pedal && (action.Kind != ActionKind.Pedal || !pedal.Valid) ||
                 !(binding.Minimum >= -1 && binding.Minimum < binding.Center &&
                   binding.Center < binding.Maximum && binding.Maximum <= 1) ||
                 binding.Maintained && action.Kind is not (ActionKind.Switch or ActionKind.Gear or ActionKind.Tuner))
@@ -236,6 +241,12 @@ public sealed class XidMapper(InputProfile profile)
             return 0;
         if (!sample.Axis)
             return kind == ActionKind.Axis && binding.Direction == -1 ? -sample.Value : sample.Value;
+
+        if (kind == ActionKind.Pedal && binding.Pedal is { } pedal)
+        {
+            var travel = Math.Clamp((sample.Value - pedal.Released) / (pedal.Pressed - pedal.Released), 0, 1);
+            return Math.Max(0, travel - binding.DeadZone) / (1 - binding.DeadZone);
+        }
 
         var raw = Math.Clamp(sample.Value, binding.Minimum, binding.Maximum);
         double calibrated;

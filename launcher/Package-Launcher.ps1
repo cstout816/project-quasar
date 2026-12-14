@@ -6,6 +6,12 @@ param(
     [string]$OutputDirectory,
     [string]$PublicKeyPem,
     [string]$SigningKeyPem,
+    [switch]$IncludeInstaller,
+    [string]$IsccPath,
+    [string]$SetupSigningScript,
+    [string]$MinimumBootstrap = '0.2.0',
+    [ValidatePattern('^[A-Za-z0-9-]{1,40}$')][string]$FixtureId,
+    [string]$FixturePlayerRoot,
     [version]$MinimumRuntime = '1.0.0',
     [version]$MaximumRuntimeExclusive = '2.0.0'
 )
@@ -14,6 +20,17 @@ $ErrorActionPreference = 'Stop'
 if (([version]$Version).ToString(3) -cne $Version) { throw 'Use canonical major.minor.patch numbering.' }
 if ($MinimumRuntime -ge $MaximumRuntimeExclusive) { throw 'The runtime range must be increasing.' }
 if ($SigningKeyPem -and !$PublicKeyPem) { throw 'Signing requires the matching public key to be embedded.' }
+if ($SetupSigningScript -and !$IncludeInstaller) { throw 'SetupSigningScript requires IncludeInstaller.' }
+if ($IncludeInstaller -and (([version]$MinimumBootstrap).ToString(3) -cne $MinimumBootstrap -or
+    ([version]$MinimumBootstrap) -gt ([version]$Version))) {
+    throw 'MinimumBootstrap must use major.minor.patch and be no higher than Version.'
+}
+if ([bool]$FixtureId -ne [bool]$FixturePlayerRoot -or ($FixtureId -and !$IncludeInstaller)) {
+    throw 'Fixture identity and player root are accepted together for installer testing.'
+}
+if ($FixturePlayerRoot -and (![IO.Path]::IsPathFullyQualified($FixturePlayerRoot) -or $FixturePlayerRoot -match '["{}\r\n]')) {
+    throw 'Use an absolute fixture player directory with no quotes or braces.'
+}
 $paths = @()
 if ($PublicKeyPem) {
     $PublicKeyPem = (Resolve-Path -LiteralPath $PublicKeyPem).ProviderPath
@@ -66,6 +83,31 @@ try {
 
     Publish 'App/App.csproj' app
     Publish 'Bootstrap/Bootstrap.csproj' bootstrap
+    if ($IncludeInstaller) {
+        Publish 'SetupGuard/SetupGuard.csproj' guard
+        [IO.File]::WriteAllText((Join-Path $work 'quasar-setup.marker'), 'Project Quasar Setup format 1')
+        if (!$IsccPath) {
+            $command = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($command) { $IsccPath = $command.Source }
+        }
+        if (!$IsccPath) { throw 'Supply the Inno Setup 7 compiler with -IsccPath or put ISCC.exe on PATH.' }
+        $compiler = (Resolve-Path -LiteralPath $IsccPath).ProviderPath
+        $definitions = @("/DQuasarVersion=$Version", "/DQuasarBuild=$work", "/DQuasarOutput=$output")
+        if ($FixtureId) {
+            $definitions += @("/DQuasarDisplayName=Project Quasar Fixture $FixtureId",
+                "/DQuasarAppId=ProjectQuasar.Fixture.$FixtureId", "/DQuasarFixturePlayer=$FixturePlayerRoot")
+        }
+        & $compiler /Qp @definitions (Join-Path $PSScriptRoot 'Installer/ProjectQuasar.iss')
+        if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE." }
+        if ($SetupSigningScript) {
+            $setupPath = Join-Path $output "quasar-setup-$Version-win-x64.exe"
+            $signScript = (Resolve-Path -LiteralPath $SetupSigningScript).ProviderPath
+            & $signScript $setupPath
+            if ((Get-AuthenticodeSignature -LiteralPath $setupPath).Status -ne 'Valid') {
+                throw 'The Setup signing script did not produce a trusted Authenticode signature.'
+            }
+        }
+    }
     $app = Join-Path $work 'app'
     $bootstrap = Join-Path $work 'bootstrap'
     $portable = Join-Path $output "quasar-portable-$Version-win-x64.zip"
@@ -95,12 +137,29 @@ try {
             sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $update).Hash
         }
     }
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($manifest | ConvertTo-Json -Depth 5))
-    [IO.File]::WriteAllBytes((Join-Path $output 'quasar-win-x64.json'), $bytes)
+    $manifestStem = 'quasar-win-x64'
+    if ($IncludeInstaller) {
+        function DistributionMetadata([string]$Name) {
+            $file = Join-Path $output $Name
+            return [ordered]@{
+                version = $Version
+                asset = $Name
+                size = (Get-Item -LiteralPath $file).Length
+                sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
+            }
+        }
+        $manifest.schema = 2
+        $manifest.minimumBootstrap = $MinimumBootstrap
+        $manifest.setup = DistributionMetadata "quasar-setup-$Version-win-x64.exe"
+        $manifest.portable = DistributionMetadata ([IO.Path]::GetFileName($portable))
+        $manifestStem = 'quasar-win-x64-v2'
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($manifest | ConvertTo-Json -Depth 6))
+    [IO.File]::WriteAllBytes((Join-Path $output "$manifestStem.json"), $bytes)
     if ($signer) {
         $signature = $signer.SignData($bytes, [Security.Cryptography.HashAlgorithmName]::SHA256,
             [Security.Cryptography.RSASignaturePadding]::Pss)
-        [IO.File]::WriteAllBytes((Join-Path $output 'quasar-win-x64.sig'), $signature)
+        [IO.File]::WriteAllBytes((Join-Path $output "$manifestStem.sig"), $signature)
     }
     Write-Output "Launcher packages are in $output"
 } finally {

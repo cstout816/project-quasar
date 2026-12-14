@@ -2,34 +2,47 @@ namespace Quasar.Launcher;
 
 internal sealed partial class LauncherWindow
 {
-    private readonly CockpitCheckBox automaticUpdates = new() { Text = "Check for signed updates when the launcher opens", AutoSize = true };
-    private readonly CockpitButton installUpdates = new() { Text = "Check for updates" };
-    private readonly CockpitButton stageUpdate = new() { Text = "Download and stage", IsPrimary = true };
-    private readonly CockpitButton restart = new() { Text = "Restart to apply", IsPrimary = true };
-    private readonly CockpitButton rollback = new() { Text = "Stage last working version" };
-    private readonly Label updateStatus = Caption(), updateOffer = Caption(), installedVersions = Caption(), recoveryStatus = Caption();
+    private readonly CockpitCheckBox automaticUpdates = new() { Text = "Check when the launcher opens", AutoSize = true };
+    private readonly CockpitButton installUpdates = new() { Text = "Check for updates", IsPrimary = true };
+    private readonly CockpitButton stageUpdate = new() { Text = "Download update", IsPrimary = true };
+    private readonly CockpitButton restart = new() { Text = "Restart to update", IsPrimary = true };
+    private readonly CockpitButton rollback = new() { Text = "Restore previous version" };
+    private readonly CockpitButton openReleases = new() { Text = "View releases" };
+    private readonly Label updateStatus = Caption(), updateOffer = Caption(), installedVersions = Caption(), recoveryStatus = Caption(),
+        availableVersion = Caption(), updateDetails = Caption();
     private readonly ProgressBar transfer = new() { Height = 12, Width = 250, AccessibleName = "Update progress", Visible = false };
     private readonly string? publicKey = Trust.PublicKey;
     private GitHubReleases.Candidate? offer;
+    private UpdatePlan? offerPlan;
     private bool updateBusy;
     private bool applyingUpdate;
+    private bool checkedCurrent;
+    internal bool RestartRequested { get; private set; }
 
     private void BuildUpdates()
     {
         var panel = Page("Updates");
-        installedVersions.Font = new("Consolas", 11);
-        panel.Controls.Add(Module("Installed versions", installedVersions));
-        panel.Controls.Add(Module("GitHub Releases", Caption("cstout816/project-quasar"), updateStatus,
-            automaticUpdates, Row(installUpdates, stageUpdate), updateOffer, transfer));
-        panel.Controls.Add(Module("Restart and rollback", recoveryStatus, Row(restart, rollback)));
+        panel.Controls.Add(PageTitle("Updates"));
+        panel.Controls.Add(Module("Launcher and game build", installedVersions, availableVersion, updateStatus,
+            updateOffer, transfer, Row(restart, installUpdates, stageUpdate, openReleases)));
+        panel.Controls.Add(Module("Update preferences", automaticUpdates));
+        panel.Controls.Add(Module("Recovery", recoveryStatus, Row(rollback)));
+        panel.Controls.Add(Advanced("Advanced", updateDetails));
         installUpdates.Click += async (_, _) => await CheckUpdates();
         stageUpdate.Click += async (_, _) => await StageUpdate();
-        restart.Click += (_, _) => Close();
+        openReleases.Click += (_, _) => Run(() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            "https://github.com/cstout816/project-quasar/releases") { UseShellExecute = true }));
+        restart.Click += (_, _) =>
+        {
+            RestartRequested = true;
+            Close();
+        };
         rollback.Click += (_, _) => Run(() =>
         {
             installation!.QueueRollback();
             offer = null;
-            updateOffer.Text = "Rollback is staged.";
+            offerPlan = null;
+            updateOffer.Text = "Previous version ready to restore.";
             RefreshUpdates();
         });
         automaticUpdates.CheckedChanged += (_, _) =>
@@ -45,14 +58,15 @@ internal sealed partial class LauncherWindow
         try
         {
             var state = installation?.Read();
-            var runtimePath = state is null ? null : installation!.RuntimePath(state.Active);
-            string managedVersion = "unavailable";
-            if (runtimePath is not null)
+            string RuntimeVersion(Slots? pair)
             {
-                try { managedVersion = Storage.Read<RuntimeManifest>(runtimePath).Version; }
-                catch (Exception error) when (IsUserError(error)) { managedVersion = "unreadable"; }
+                var path = pair is null ? null : installation!.RuntimePath(pair);
+                if (path is null) return "Not installed";
+                try { return Storage.Read<RuntimeManifest>(path).Version; }
+                catch (Exception error) when (IsUserError(error)) { return "Can’t read version"; }
             }
-            installedVersions.Text = $"Launcher {version}   •   Installed runtime {managedVersion}";
+            var bootstrapVersion = installation is null ? "Not installed" : installation.BootstrapVersion().ToString(3);
+            installedVersions.Text = $"Installed launcher {version}    ·    Game build {RuntimeVersion(state?.Active)}";
             bool canUpdate = publicKey is not null && state is not null;
             bool busy = updateBusy || state?.Trial is not null || state?.Pending is not null;
             bool playing = child is { HasExited: false } || RuntimeLease.IsRunning(userRoot);
@@ -64,15 +78,33 @@ internal sealed partial class LauncherWindow
                 : "A previous version will be available after the first successful update.";
             if (!updateBusy)
                 transfer.Visible = false;
-            updateStatus.Text = installation is null ? "Open the packaged ProjectQuasar.exe to enable installation and rollback."
-                : publicKey is null ? "Signed updates are unavailable until a trusted release key is embedded."
-                : "Play and setup are available offline.";
+            availableVersion.Text = state?.Pending is { } ready
+                ? $"Ready after restart · Launcher {Installation.ExpectedLauncherVersion(ready) ?? "bundled"} · Game build {RuntimeVersion(ready)}"
+                : offerPlan is { } proposed
+                ? $"Available · Launcher {proposed.LauncherVersion} · Game build {proposed.RuntimeVersion?.ToString() ?? "Not installed"}"
+                : checkedCurrent ? "You’re up to date." : canUpdate ? "No update check yet." : "";
+            updateStatus.Text = state?.Pending is { } pendingPair
+                ? playing ? "Close Steel Battalion before restarting." : pendingPair == state.Previous
+                    ? "Restart to restore the previous version." : "Update ready. Restart to finish installing it."
+                : installation is null ? "Open ProjectQuasar.exe to check for updates."
+                : publicKey is null ? "This copy can’t download updates. View releases to check for a newer build."
+                : offer is not null ? "Update available" : checkedCurrent ? "" : "Check for a newer launcher or game build.";
+            updateDetails.Text = $"Bootstrap {bootstrapVersion}\n" + (installation is not null && InstallerMaintenance.IsInstalled(installation.Root)
+                ? "Run a newer Setup to update the bootstrap."
+                : "Use a new portable package to update the bootstrap.");
             automaticUpdates.Checked = settings.AutomaticChecks;
             automaticUpdates.Enabled = canUpdate && settingsError is null;
             installUpdates.Enabled = canUpdate && !busy;
+            installUpdates.Visible = canUpdate && state?.Pending is null && offer is null;
             stageUpdate.Enabled = canUpdate && !busy && !playing && offer is not null;
+            stageUpdate.Visible = offer is not null && state?.Pending is null;
             restart.Enabled = state?.Pending is not null && !updateBusy && !playing;
+            restart.Visible = state?.Pending is not null;
+            restart.Text = state?.Pending == state?.Previous && state?.Pending is not null ? "Restart to restore" : "Restart to update";
             rollback.Enabled = state?.Previous is not null && !busy && !playing;
+            rollback.Visible = state?.Previous is not null && state.Pending is null;
+            openReleases.Visible = state?.Pending is null && offer is null;
+            openReleases.IsPrimary = !canUpdate;
         }
         finally { refreshing = false; }
     }
@@ -83,19 +115,36 @@ internal sealed partial class LauncherWindow
             return;
         updateBusy = true;
         offer = null;
-        ShowProgress(new("Checking for a signed release…"));
+        offerPlan = null;
+        checkedCurrent = false;
+        ShowProgress(new("Checking for updates…"));
         RefreshUpdates();
         try
         {
             using var releases = new GitHubReleases();
             var candidate = await releases.Check(publicKey, closing.Token);
-            var plan = installation!.Plan(candidate.Release, version, installation.RunningPair);
+            offerPlan = installation!.Plan(candidate.Release, version, installation.RunningPair);
             offer = candidate;
             var patch = installation.SelectRuntimePatch(candidate.Release, candidate.Assets.ContainsKey);
             var download = patch is null ? "" : $" A runtime patch is available ({FormatSize(patch.Size)} of {FormatSize(candidate.Release.Runtime!.Size)}).";
-            updateOffer.Text = $"Verified release. Launcher {plan.LauncherVersion} • Runtime {plan.RuntimeVersion?.ToString() ?? "unavailable"}.{download}";
+            updateOffer.Text = download.Trim();
         }
-        catch (Exception error) when (IsUserError(error)) { updateOffer.Text = error.Message; }
+        catch (InvalidDataException error) when (error.Message == "The installed versions are already current.")
+        {
+            checkedCurrent = true;
+            updateOffer.Text = "";
+        }
+        catch (BootstrapUpgradeRequiredException error)
+        {
+            updateOffer.Text = "This update needs a newer Setup or portable package. Open View releases to get it.";
+            ReportError(error.Message, "Get the required Setup or portable package from Project Quasar Releases.");
+        }
+        catch (Exception error) when (IsUserError(error))
+        {
+            updateOffer.Text = error.Message == "No published stable Project Quasar release is available yet."
+                ? "There is no published update yet." : "Couldn’t check for updates. Check your connection and try again.";
+            ReportError(error.Message, updateOffer.Text);
+        }
         finally { updateBusy = false; RefreshUpdates(); }
     }
 
@@ -113,9 +162,14 @@ internal sealed partial class LauncherWindow
             await releases.Stage(offer, installation!, version, publicKey, closing.Token,
                 new Progress<UpdateProgress>(ShowProgress));
             offer = null;
-            updateOffer.Text = "Update verified and staged. Restart to apply it.";
+            offerPlan = null;
+            updateOffer.Text = "";
         }
-        catch (Exception error) when (IsUserError(error)) { updateOffer.Text = error.Message; }
+        catch (Exception error) when (IsUserError(error))
+        {
+            updateOffer.Text = "The update couldn’t be prepared. Try downloading it again.";
+            ReportError(error.Message, updateOffer.Text);
+        }
         finally
         {
             applyingUpdate = updateBusy = false;

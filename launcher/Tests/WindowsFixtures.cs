@@ -28,7 +28,8 @@ internal static class DpiFixture
             }
             window.ResumeLayout(true);
         }
-        window.ClientSize = new(1080 * dpi / 96, 735 * dpi / 96);
+        var initial = LauncherWindow.InitialClientSize;
+        window.ClientSize = new(initial.Width * dpi / 96, initial.Height * dpi / 96);
         window.PerformLayout();
         Application.DoEvents();
 
@@ -68,7 +69,7 @@ internal static class PackagedSmoke
             var expected = Path.Combine(install, "bundled", "Quasar.Launcher.exe");
             using var launcher = await FindChild(expected, bootstrap);
             var window = launcher.MainWindowHandle;
-            var play = FindButton(window, "Launch game");
+            var play = FindButton(window, "Play", preferContent: true);
             if (play == IntPtr.Zero || !IsWindowEnabled(play))
                 throw new InvalidOperationException("The packaged launcher did not enable Play for the stub runtime.");
             SendMessageTimeout(play, 0x00F5, IntPtr.Zero, IntPtr.Zero, 2, 3000, out _); // BM_CLICK
@@ -79,7 +80,7 @@ internal static class PackagedSmoke
             if (proof.WorkingDirectory != runtime ||
                 !proof.Arguments.Take(10).SequenceEqual(new[] {
                     "--quasar-contract", "1", "--game-data", game, "--game-data-format", "extracted",
-                    "--save-dir", Path.Combine(player, "Saves"), "--input-profile", Path.Combine(player, "profiles", "active.json")
+                    "--save-dir", Path.Combine(player, "Saves"), "--input-profile", Path.Combine(player, "profiles", "launch.json")
                 }) || proof.Arguments[10] != "--graphics-json" || proof.InheritedDiagnostic is not null)
                 throw new InvalidOperationException("The packaged launcher handed the stub unexpected arguments.");
             for (int count = 0; count < 100 && !IsWindowEnabled(play); count++)
@@ -100,7 +101,7 @@ internal static class PackagedSmoke
         }
     }
 
-    private static async Task<Process> FindChild(string executable, Process bootstrap)
+    internal static async Task<Process> FindChild(string executable, Process bootstrap)
     {
         for (int attempts = 0; attempts < 100 && !bootstrap.HasExited; attempts++)
         {
@@ -125,9 +126,10 @@ internal static class PackagedSmoke
         throw new InvalidOperationException("The packaged launcher window did not open.");
     }
 
-    private static IntPtr FindButton(IntPtr window, string name)
+    private static IntPtr FindButton(IntPtr window, string name, bool preferContent = false)
     {
         IntPtr found = IntPtr.Zero;
+        int rightmost = int.MinValue;
         EnumChildWindows(window, (child, _) =>
         {
             var type = new StringBuilder(128);
@@ -136,18 +138,43 @@ internal static class PackagedSmoke
                 return true;
             var text = new StringBuilder(128);
             SendMessageTimeout(child, 0x000D, (IntPtr)text.Capacity, text, 2, 500, out _); // WM_GETTEXT
-            if (!text.ToString().Equals(name, StringComparison.Ordinal))
+            if (!text.ToString().Equals(name, StringComparison.Ordinal) || !IsWindowVisible(child))
                 return true;
+            if (preferContent)
+            {
+                if (GetWindowRect(child, out var bounds) && bounds.Left > rightmost)
+                {
+                    found = child;
+                    rightmost = bounds.Left;
+                }
+                return true;
+            }
             found = child;
             return false;
         }, IntPtr.Zero);
         return found;
     }
 
+    internal static void ClickLaunch(Process launcher) => ClickButton(launcher, "Play", preferContent: true);
+
+    internal static void ClickButton(Process launcher, string name, bool preferContent = false)
+    {
+        var button = FindButton(launcher.MainWindowHandle, name, preferContent);
+        if (button == IntPtr.Zero || !IsWindowEnabled(button))
+            throw new InvalidOperationException($"The launcher did not enable '{name}'.");
+        SendMessageTimeout(button, 0x00F5, IntPtr.Zero, IntPtr.Zero, 2, 3000, out _);
+    }
+
+    internal static void CloseWindow(Process launcher) =>
+        PostMessage(launcher.MainWindowHandle, 0x0010, IntPtr.Zero, IntPtr.Zero);
+
     private delegate bool WindowCallback(IntPtr window, IntPtr param);
 
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr window, WindowCallback callback, IntPtr parameter);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out WindowRect bounds);
+    [StructLayout(LayoutKind.Sequential)] private struct WindowRect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")] private static extern IntPtr SendMessageTimeout(
         IntPtr window, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);

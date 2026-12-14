@@ -8,20 +8,19 @@ namespace Quasar.Launcher;
 
 internal sealed class OriginalController : IDisposable
 {
-    private sealed record Snapshot(string Status, byte[]? Report = null);
+    private sealed record Snapshot(OriginalInputStatus Status, byte[]? Report = null);
     private const string DeviceId = @"USB\VID_0A7B&PID_D000";
     private static readonly Guid UsbInterface = new("A5DCBF10-6530-11D2-901F-00C04FB951ED");
-    private const string Pending = "Physical hardware verification pending.";
     private readonly CancellationTokenSource stop = new();
-    private volatile Snapshot current = new("Original controller discovery is starting.");
+    private volatile Snapshot current = new(OriginalInputStatus.Unchecked);
     private readonly Task worker;
 
     public OriginalController() => worker = Task.Run(ReadLoop);
 
-    public (string Status, byte[]? Report) Poll()
+    public (OriginalInputStatus Status, byte[]? Report) Poll()
     {
         var state = current;
-        return ($"{state.Status} {Pending}", state.Report);
+        return (state.Status, state.Report);
     }
 
     private async Task ReadLoop()
@@ -33,7 +32,7 @@ internal sealed class OriginalController : IDisposable
                 try { ReadConnected(); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
-                    current = new($"Original controller unavailable: {error.Message}");
+                    current = new(new(null, OriginalReports.Unavailable, null, "Check that Windows can access the USB adapter."));
                 }
                 await Task.Delay(750, stop.Token);
             }
@@ -47,14 +46,14 @@ internal sealed class OriginalController : IDisposable
         var device = ids.FirstOrDefault(id => id.StartsWith(DeviceId + "\\", StringComparison.OrdinalIgnoreCase));
         if (device is null)
         {
-            current = new("Original controller absent. Use a passive Xbox-controller-to-USB adapter and a WinUSB driver for 0A7B:D000.");
+            current = new(new(false, OriginalReports.Unavailable, null, "Use a passive Xbox-to-USB adapter and a WinUSB driver for 0A7B:D000."));
             return;
         }
 
         using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + device);
         if (!string.Equals(key?.GetValue("Service") as string, "WinUSB", StringComparison.OrdinalIgnoreCase))
         {
-            current = new("Original controller detected. Input and lights require an explicitly installed WinUSB driver.");
+            current = new(new(true, OriginalReports.Unavailable, null, "Install the appropriate WinUSB driver explicitly to read original-controller input."));
             return;
         }
 
@@ -72,7 +71,7 @@ internal sealed class OriginalController : IDisposable
             foreach (var path in new string(list).Split('\0', StringSplitOptions.RemoveEmptyEntries))
                 if (ReadInterface(path)) return;
         }
-        current = new("WinUSB detected. Input unavailable. Check the installed driver’s device-interface registration and close other mappers. Lights are unavailable.");
+        current = new(new(true, OriginalReports.Unavailable, null, "Check the WinUSB device-interface registration and close other controller mappers."));
     }
 
     private bool ReadInterface(string path)
@@ -90,9 +89,11 @@ internal sealed class OriginalController : IDisposable
             }
             uint timeout = 90;
             if (!input || !WinUsb_SetPipePolicy(usb, 0x82, 3, sizeof(uint), ref timeout))
-                return false;
-            var lightStatus = lights ? "Indicator-light endpoint detected. Runtime output pending." : "Indicator-light endpoint unavailable.";
-            current = new($"Original controller detected. Waiting for XID input. {lightStatus}");
+            {
+                current = new(new(true, OriginalReports.Unavailable, lights, "The adapter does not expose a usable input endpoint."));
+                return true;
+            }
+            current = new(new(true, OriginalReports.Waiting, lights));
             var buffer = new byte[32];
             while (!stop.IsCancellationRequested)
             {
@@ -100,10 +101,10 @@ internal sealed class OriginalController : IDisposable
                     break;
                 var report = length == 26 ? buffer[..26] : null;
                 current = XidMapper.IsOriginalReport(report)
-                    ? new($"Original controller active and prioritized in preview. {lightStatus}", report)
-                    : new($"Original controller sent an invalid XID report. {lightStatus}");
+                    ? new(new(true, OriginalReports.Valid, lights), report)
+                    : new(new(true, OriginalReports.Invalid, lights, "Check the adapter and reconnect the controller."));
             }
-            current = new("Original controller input disconnected or timed out. Preview released.");
+            current = new(new(true, OriginalReports.TimedOut, lights, "Reconnect the controller if reports do not resume."));
             return true;
         }
         finally { WinUsb_Free(usb); }
