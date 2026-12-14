@@ -1,0 +1,264 @@
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 72da883..31c6029 100755
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -50,11 +50,28 @@
+ #endif
+ #if defined(_WIN32)
+ #include <windows.h>
++
+ #define NV_TLS __declspec(thread)
+ #else
+ #define NV_TLS __thread
+ #endif
+ static NV_TLS int s_xf_raster_active;
++
++/* Diagnostic switches read on hot per-draw paths. getenv takes the CRT
++ * environment lock, so read each switch once per process. */
++static int s_env_recomp_fb_dump_program_draws = -1;
++static int s_env_recomp_texture_cache_trace = -1;
++static int s_env_recomp_force_cpu_raster = -1;
++static int s_env_recomp_linear_quad_capture = -1;
++static int s_env_recomp_pb_exec_verbose = -1;
++static int s_env_recomp_pb_notify_trace = -1;
++static int s_env_recomp_pb_fence_trace = -1;
++static int env_flag_cached(const char *name, int *slot)
++{
++    if (*slot < 0)
++        *slot = getenv(name) != NULL;
++    return *slot;
++}
+ #define NV_RASTER_MAX_THREADS 16
+ #if defined(_WIN32)
+ static int s_raster_sync_trace;
+@@ -1034,7 +1051,7 @@ static void dump_surface_bmp(void)
+ static void dump_program_draw_if_requested(void)
+ {
+     static unsigned count;
+-    if (!getenv("RECOMP_FB_DUMP_PROGRAM_DRAWS") || s_flip_dumping
++    if (!env_flag_cached("RECOMP_FB_DUMP_PROGRAM_DRAWS", &s_env_recomp_fb_dump_program_draws) || s_flip_dumping
+         || count >= 16)
+         return;
+     count++;
+@@ -2741,6 +2758,12 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+ #define NV_RASTER_MT_MIN_PIXELS 8192
+ 
+ static Nv2aVshOutput s_xf[NV_MAX_INDICES];
++/* Source indices and destination outputs for the current transform pass.
++ * They point at s_gpu.idx/s_xf, or at the unique-index arrays when a draw
++ * repeats indices (see transform_vertices). */
++static const uint32_t *s_xf_pass_idx = NULL;
++static Nv2aVshOutput *s_xf_pass_out = NULL;
++
+ static int transform_vertex(uint32_t index, uint32_t input_mask, Nv2aVshOutput *out);
+ 
+ #if defined(_WIN32)
+@@ -2918,7 +2941,8 @@ static int xf_transform_worker_slice(int slot)
+     uint32_t first = s_pool.vertex_count * (uint32_t)slot / (uint32_t)s_pool.n;
+     uint32_t end = s_pool.vertex_count * (uint32_t)(slot + 1) / (uint32_t)s_pool.n;
+     for (uint32_t i = first; i < end; ++i)
+-        if (!transform_vertex(s_gpu.idx[i], s_pool.vertex_input_mask, &s_xf[i]))
++        if (!transform_vertex(s_xf_pass_idx[i], s_pool.vertex_input_mask,
++                              &s_xf_pass_out[i]))
+             return 0;
+     return 1;
+ }
+@@ -3844,12 +3868,13 @@ static int transform_vertex(uint32_t index, uint32_t input_mask, Nv2aVshOutput *
+ static int transform_vertices_serial(uint32_t count, uint32_t input_mask)
+ {
+     for (uint32_t i = 0; i < count; ++i)
+-        if (!transform_vertex(s_gpu.idx[i], input_mask, &s_xf[i]))
++        if (!transform_vertex(s_xf_pass_idx[i], input_mask, &s_xf_pass_out[i]))
+             return 0;
+     return 1;
+ }
+ 
+-static int transform_vertices(uint32_t count, uint32_t input_mask, int *parallel)
++static int transform_vertices_pass(uint32_t count, uint32_t input_mask,
++                                   int *parallel)
+ {
+     *parallel = 0;
+ #if defined(_WIN32)
+@@ -3863,6 +3888,89 @@ static int transform_vertices(uint32_t count, uint32_t input_mask, int *parallel
+     return transform_vertices_serial(count, input_mask);
+ }
+ 
++/* Indexed draws reference the same vertex several times (strips of a mesh,
++ * shared triangle-list corners). The vertex program is a pure function of the
++ * fetched attributes and the constant state, which do not change inside one
++ * draw, so each unique index is transformed once and its output copied.
++ * RECOMP_VERTEX_REUSE=0 restores one transform per index for comparison. */
++#define NV_VERTEX_REUSE_HASH (NV_MAX_INDICES * 2)
++static uint32_t s_reuse_unique_idx[NV_MAX_INDICES];
++static uint16_t s_reuse_remap[NV_MAX_INDICES];
++static Nv2aVshOutput s_reuse_out[NV_MAX_INDICES];
++static uint32_t s_reuse_key[NV_VERTEX_REUSE_HASH];
++static uint16_t s_reuse_slot[NV_VERTEX_REUSE_HASH];
++static uint32_t s_reuse_stamp[NV_VERTEX_REUSE_HASH];
++static uint32_t s_reuse_generation;
++uint64_t g_nv2a_vertex_reuse_submitted, g_nv2a_vertex_reuse_transformed;
++
++static int vertex_reuse_enabled(void)
++{
++    static int enabled = -1;
++    if (enabled < 0) {
++        const char *v = getenv("RECOMP_VERTEX_REUSE");
++        enabled = !(v && v[0] == '0');
++    }
++    return enabled;
++}
++
++static uint32_t vertex_reuse_unique(uint32_t count)
++{
++    uint32_t unique = 0;
++    if (++s_reuse_generation == 0) {
++        memset(s_reuse_stamp, 0, sizeof s_reuse_stamp);
++        s_reuse_generation = 1;
++    }
++    for (uint32_t i = 0; i < count; ++i) {
++        uint32_t key = s_gpu.idx[i];
++        uint32_t h = (key * 2654435761u) & (NV_VERTEX_REUSE_HASH - 1);
++        for (;;) {
++            if (s_reuse_stamp[h] != s_reuse_generation) {
++                s_reuse_stamp[h] = s_reuse_generation;
++                s_reuse_key[h] = key;
++                s_reuse_slot[h] = (uint16_t)unique;
++                s_reuse_unique_idx[unique] = key;
++                s_reuse_remap[i] = (uint16_t)unique++;
++                break;
++            }
++            if (s_reuse_key[h] == key) {
++                s_reuse_remap[i] = s_reuse_slot[h];
++                break;
++            }
++            h = (h + 1) & (NV_VERTEX_REUSE_HASH - 1);
++        }
++    }
++    return unique;
++}
++
++static int transform_vertices(uint32_t count, uint32_t input_mask, int *parallel)
++{
++    uint32_t unique = count;
++    int ok;
++
++    g_nv2a_vertex_reuse_submitted += count;
++    /* Traces print per transformed index; keep their one-to-one order. */
++    if (count >= 6 && vertex_reuse_enabled() && !s_ftrace_positions
++        && !s_mission_quad_first_vertex)
++        unique = vertex_reuse_unique(count);
++    if (unique + unique / 8 >= count) {
++        g_nv2a_vertex_reuse_transformed += count;
++        s_xf_pass_idx = s_gpu.idx;
++        s_xf_pass_out = s_xf;
++        return transform_vertices_pass(count, input_mask, parallel);
++    }
++    g_nv2a_vertex_reuse_transformed += unique;
++    s_xf_pass_idx = s_reuse_unique_idx;
++    s_xf_pass_out = s_reuse_out;
++    ok = transform_vertices_pass(unique, input_mask, parallel);
++    s_xf_pass_idx = s_gpu.idx;
++    s_xf_pass_out = s_xf;
++    if (!ok)
++        return 0;
++    for (uint32_t i = 0; i < count; ++i)
++        s_xf[i] = s_reuse_out[s_reuse_remap[i]];
++    return 1;
++}
++
+ /* The first observed splash pass is an exact opaque-black fullscreen strip.
+  * Write its pixels and depth values directly on the CPU; the following logo
+  * texture pass is submitted to the fixed Vulkan renderer. */
+@@ -4076,7 +4184,7 @@ static int vulkan_logo_fade_quad(void)
+             logo_cache_valid = 1;
+         }
+     }
+-    if (getenv("RECOMP_TEXTURE_CACHE_TRACE"))
++    if (env_flag_cached("RECOMP_TEXTURE_CACHE_TRACE", &s_env_recomp_texture_cache_trace))
+         fprintf(stderr, "[TEXTURE-CACHE] logo decode %s\n",
+                 logo_cache_hit ? "reused byte-verified RGBA" : "refreshed RGBA");
+     for (i = 0; i < 6; i++) {
+@@ -4183,7 +4291,7 @@ static int vulkan_linear_nearest_quad(void)
+         || s_xf[3].pos[0] != 640.0f || s_xf[3].pos[1] != 480.0f)
+         return 0;
+     s_linear_quad_candidate = 1;
+-    if (getenv("RECOMP_FORCE_CPU_RASTER"))
++    if (env_flag_cached("RECOMP_FORCE_CPU_RASTER", &s_env_recomp_force_cpu_raster))
+         return 0;
+ 
+     if ((size_t)t->width > SIZE_MAX / (size_t)t->height / 4)
+@@ -4972,7 +5080,7 @@ static void raster_batch_program(void)
+ #if defined(_WIN32)
+         REPORT_BATCH_TIME("vulkan-linear-nearest");
+ #endif
+-        if (getenv("RECOMP_LINEAR_QUAD_CAPTURE"))
++        if (env_flag_cached("RECOMP_LINEAR_QUAD_CAPTURE", &s_env_recomp_linear_quad_capture))
+             dump_surface_bmp();
+         dump_program_draw_if_requested();
+         return;
+@@ -5028,7 +5136,7 @@ static void raster_batch_program(void)
+ #if defined(_WIN32)
+     REPORT_BATCH_TIME("cpu-raster");
+ #endif
+-    if (s_linear_quad_candidate && getenv("RECOMP_LINEAR_QUAD_CAPTURE"))
++    if (s_linear_quad_candidate && env_flag_cached("RECOMP_LINEAR_QUAD_CAPTURE", &s_env_recomp_linear_quad_capture))
+         dump_surface_bmp();
+     if (s_gpu.tris_drawn != tris_before)
+         dump_program_draw_if_requested();
+@@ -5217,7 +5325,10 @@ static void draw_primitive(void)
+     if (!s_gpu.prim || !s_gpu.idx_count)
+         return;
+     s_gpu.draws++;
+-    if (getenv("RECOMP_GPU_DRAW_TRACE") && (s_gpu.draws % 200) == 0)
++    static int gpu_draw_trace = -1;
++    if (gpu_draw_trace < 0)
++        gpu_draw_trace = getenv("RECOMP_GPU_DRAW_TRACE") != NULL;
++    if (gpu_draw_trace && (s_gpu.draws % 200) == 0)
+         fprintf(stderr, "  [GPU] draw #%u\n", s_gpu.draws);
+     s_gpu.verts += s_gpu.idx_count;
+ 
+@@ -5336,7 +5447,7 @@ static void draw_primitive(void)
+         }
+     }
+ 
+-    if (getenv("RECOMP_PB_EXEC_VERBOSE")) {
++    if (env_flag_cached("RECOMP_PB_EXEC_VERBOSE", &s_env_recomp_pb_exec_verbose)) {
+         static int shown;
+         if (shown++ < 6) {
+             fprintf(stderr, "  [GPU] prim %u, %u indices, pos attr:"
+@@ -5807,7 +5918,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+      * Nonzero payloads trap the method in PGRAPH and synchronously wait for
+      * the guest interrupt handler to acknowledge it. */
+     if (method == 0x0100u) { /* NV097_NO_OPERATION */
+-        if (getenv("RECOMP_PB_NOTIFY_TRACE") && param != 0) {
++        if (env_flag_cached("RECOMP_PB_NOTIFY_TRACE", &s_env_recomp_pb_notify_trace) && param != 0) {
+             static unsigned shown;
+             unsigned n = ++shown;
+             if (n <= 2048u || (n % 256u) == 0) {
+@@ -5869,7 +5980,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+         NV2AState *gpu = nv2a_get_state();
+         if (gpu)
+             pgraph_write(gpu, NV_PGRAPH_PATT_COLOR0, param, 4);
+-        if (getenv("RECOMP_PB_FENCE_TRACE")) {
++        if (env_flag_cached("RECOMP_PB_FENCE_TRACE", &s_env_recomp_pb_fence_trace)) {
+             static unsigned shown;
+             if (shown++ < 32u) {
+                 fprintf(stderr, "[PB-FENCE] method 5:0310 -> PGRAPH 0x400B10 = %08X\n",
+@@ -6306,7 +6417,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+         }
+         s_gpu.drawn_stale = 1;
+ 
+-        if (getenv("RECOMP_PB_EXEC_VERBOSE")) {
++        if (env_flag_cached("RECOMP_PB_EXEC_VERBOSE", &s_env_recomp_pb_exec_verbose)) {
+             static unsigned n;
+             if (n++ < 8) {
+                 fprintf(stderr, "  [GPU] flip %u: read=%u write=%u\n",
+@@ -6646,7 +6757,7 @@ void nv2a_pb_exec_report(void)
+             s_gpu.min_x, s_gpu.max_x, s_gpu.min_y, s_gpu.max_y);
+     /* One picture per report rather than per clear: a title clears hundreds of
+      * times a second and nobody wants that many files. */
+-    if (!s_flip_dumping && !getenv("RECOMP_FB_DUMP_PROGRAM_DRAWS"))
++    if (!s_flip_dumping && !env_flag_cached("RECOMP_FB_DUMP_PROGRAM_DRAWS", &s_env_recomp_fb_dump_program_draws))
+         dump_surface_bmp();
+ 
+     /* Drawn and skipped separately: "nothing appeared" and "every batch needed
