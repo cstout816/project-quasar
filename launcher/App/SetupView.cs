@@ -348,7 +348,7 @@ internal sealed partial class LauncherWindow
                 var stack = new FlowLayoutPanel
                 {
                     AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.TopDown,
-                    Margin = Padding.Empty, Dock = DockStyle.Fill
+                    Margin = Padding.Empty, Dock = DockStyle.Fill, BackColor = Color.Transparent
                 };
                 stack.Controls.AddRange([label, description]);
                 Controls.Add(stack, 1, index);
