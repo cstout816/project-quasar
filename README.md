@@ -76,7 +76,7 @@ The original Xbox x86 code is translated ahead of time into a Windows executable
 
 General scene rasterization currently runs on CPU workers. GPU presentation and a narrow splash draw have been demonstrated; that does not establish GPU acceleration for the mission scene. The reported FPS is a local diagnostic measurement, not a hardware requirement or performance promise.
 
-[Current project progress](docs/PROJECT_STATUS.md) · [Detailed development tracker](docs/DEVELOPMENT_STATUS.md)
+[Current project progress](docs/PROJECT_STATUS.md) · [Development history](docs/archive/README.md)
 
 ## The road to a playable release
 
@@ -93,7 +93,7 @@ Higher resolutions, accessibility improvements and future *Line of Contact* rese
 
 **Exploring the launcher?** The [launcher guide](docs/LAUNCHER.md#build-package-and-test) covers source builds and packaging. It uses Windows x64 and the .NET 10 Desktop Runtime; building requires the SDK. You can explore control setup without a game runtime.
 
-**Working on the runtime?** Read the [architecture research](docs/milestone-1-research.md), [development tracker](docs/DEVELOPMENT_STATUS.md) and [diagnostic workflow](docs/DIAGNOSTIC_WORKFLOW.md). Game builds and replays use a durable safety gate and bounded evidence collection. Ordinary source work does not authorize a diagnostic run.
+**Working on the runtime?** Read the [architecture research](docs/milestone-1-research.md), [project status](docs/PROJECT_STATUS.md) and [diagnostic workflow](docs/DIAGNOSTIC_WORKFLOW.md). Game builds and replays use a durable safety gate and bounded evidence collection. Ordinary source work does not authorize a diagnostic run.
 
 ## Help bring it back
 
@@ -107,7 +107,7 @@ Useful contributions include original-controller and adapter documentation, camp
 
 Maintained by [Connor Stout / @cstout816](https://github.com/cstout816). Most research, code and documentation have been produced with **ChatGPT Codex**. Progress claims distinguish source changes and fixture results from behavior observed in the original game.
 
-Built on [sp00nznet/xboxrecomp](https://github.com/sp00nznet/xboxrecomp), with attribution for its MIT and xemu-derived LGPL-2.1-or-later components in [LICENSES](LICENSES/). Release packaging requires a complete license review. The [audio DSP integration plan](docs/audio-dsp-integration-plan.md) documents that part of the compatibility work.
+Built on [sp00nznet/xboxrecomp](https://github.com/sp00nznet/xboxrecomp), with attribution for its MIT and xemu-derived LGPL-2.1-or-later components in [LICENSES](LICENSES/) and [third_party/licenses](third_party/licenses/). A project license has not been chosen yet; see [licensing options](docs/LICENSING.md). Release packaging requires a complete license review. The [audio DSP integration plan](docs/audio-dsp-integration-plan.md) documents that part of the compatibility work.
 
 **Bring your own game.** This repository does not distribute the ISO, XBE, extracted game code, textures, audio or cinematics. Project Quasar is independent and is not affiliated with or endorsed by Capcom or Microsoft. Product names and trademarks belong to their respective owners.
 
