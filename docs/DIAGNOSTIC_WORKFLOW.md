@@ -9,7 +9,7 @@ Builds and game runs are not rationed (owner decision, 2026-12-15). The earlier 
 - Run with `tools/Start-ProducerTrace.ps1 -RunName <id> -ExecutablePath <exe> -ExpectedExecutableSha256 <sha>`. Keep the 900-second watchdog and a 64 MiB evidence budget.
 - Don't fill the disk. Delete or losslessly archive a candidate once a newer one supersedes it, and compress closed run directories under `iso/local-analysis/logs`. Keep the current best candidate, the r513 loading reference and the exact c52 reference.
 - Reuse existing saves and EXE/PDB/MAP bundles. Don't copy raw partition images, entire save roots, source checkouts, extracted assets or build trees. Preserve nonzero pilot saves; in Steel Battalion a destroyed mech can cost the pilot record.
-- The xboxrecomp source is upstream v0.13.1 (`193e299`) plus `patches/xboxrecomp-quasar-g043.patch`. Regenerate that patch after changing `local-tools/xboxrecomp`.
+- The xboxrecomp source is upstream v0.13.1 (`193e299`) plus `patches/xboxrecomp-quasar.patch`. Regenerate that patch after changing `local-tools/xboxrecomp`.
 
 ## Measuring Mission 00 frame rate
 

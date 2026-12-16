@@ -300,6 +300,55 @@ static int case_render_to_texture(int mode)
     return cpu_write ? !bad : bad <= W * H / 100;
 }
 
+/* A surface whose clip reaches over another one but whose draws stay in its
+ * top rows (Mission 00's 640x480 scene under a 1024-row clip): the two must
+ * not count as overlapping, and both keep their pixels. */
+static int case_tight_rows(void)
+{
+    char line[512];
+    unsigned lost_a = 0, lost_b = 0;
+    uint32_t b_at = COLOR + 128 * W * 4;
+    nv2a_set_scene_backend(xbox_vulkan_scene_backend());
+    base_state(COLOR);
+    s_gpu.rc.stage_program = 0;
+    s_gpu.rc.color_icw[0] = 0xC4200000u;          /* v0 * 1 */
+    s_gpu.rc.alpha_icw[0] = 0xD4301000u;
+    fill_noise(COLOR, W * H * 4, 21);
+    s_scene_used = 1;
+    s_scene->sync(scene_host(), NV2A_SCENE_DROP_COLOR | NV2A_SCENE_DROP_DEPTH);
+    s_scene->stats(line, sizeof line);              /* reset the counters */
+    /* B: blue over its first 32 rows. */
+    s_gpu.color_offset = b_at;
+    s_gpu.clip_h = 64;
+    vertex(0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1);
+    vertex(1, W, 0, 0, 1, 0, 0, 0, 0, 1, 1);
+    vertex(2, 0, 32, 0, 1, 0, 0, 0, 0, 1, 1);
+    s_xf[3] = s_xf[2]; s_xf[4] = s_xf[1];
+    vertex(5, W, 32, 0, 1, 0, 0, 0, 0, 1, 1);
+    s_xf_unique = 0;
+    if (!scene_program_draw(6))
+        return 0;
+    /* A: red over rows 0-63, clip H rows -- which would reach B. */
+    s_gpu.color_offset = COLOR;
+    s_gpu.clip_h = H;
+    vertex(0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1);
+    vertex(1, W, 0, 0, 1, 0, 0, 1, 0, 0, 1);
+    vertex(2, 0, 64, 0, 1, 0, 0, 1, 0, 0, 1);
+    s_xf[3] = s_xf[2]; s_xf[4] = s_xf[1];
+    vertex(5, W, 64, 0, 1, 0, 0, 1, 0, 0, 1);
+    if (!scene_program_draw(6))
+        return 0;
+    s_scene->stats(line, sizeof line);
+    scene_sync(NV2A_SCENE_READ_COLOR | NV2A_SCENE_DROP_COLOR);
+    for (uint32_t x = 0; x < W; ++x) {
+        lost_a += (surface(COLOR)[10 * W + x] & 0x00FFFFFFu) != 0x00FF0000u;
+        lost_b += (surface(b_at)[10 * W + x] & 0x00FFFFFFu) != 0x000000FFu;
+    }
+    printf("%-28s red lost %u, blue lost %u, %s\n", "tight rows, no overlap",
+           lost_a, lost_b, strstr(line, "overlap_syncs=0 ") ? "no overlap sync" : "OVERLAP SYNC");
+    return !lost_a && !lost_b && strstr(line, "overlap_syncs=0 ") != NULL;
+}
+
 /* GPU clears, compared with the CPU clear of the same rectangle. */
 static int case_clears(void)
 {
@@ -648,6 +697,66 @@ static int case_read_small(void)
         && bad_frame < W * H / 100;
 }
 
+/* Solid colour over a 128x128 target at `at` (pitch 512). */
+static int draw_small_solid(uint32_t at, float r, float g, float b)
+{
+    base_state(at);
+    s_gpu.pitch = 128 * 4;
+    s_gpu.clip_w = s_gpu.clip_h = 128;
+    s_gpu.rc.stage_program = 0;
+    s_gpu.rc.color_icw[0] = 0xC4200000u;          /* v0 * 1 */
+    s_gpu.rc.alpha_icw[0] = 0xD4301000u;
+    vertex(0, 0, 0, 0, 1, 0, 0, r, g, b, 1);
+    vertex(1, 128, 0, 0, 1, 0, 0, r, g, b, 1);
+    vertex(2, 0, 128, 0, 1, 0, 0, r, g, b, 1);
+    s_xf[3] = s_xf[2]; s_xf[4] = s_xf[1];
+    vertex(5, 128, 128, 0, 1, 0, 0, r, g, b, 1);
+    s_xf_unique = 0;
+    return scene_program_draw(6);
+}
+
+/* A semaphore reads small targets back for the CPU (the lighting probe).
+ * One a draw has sampled as a texture is the GPU's own and stays there;
+ * one never sampled is still written back. */
+static int case_read_small_skips_sampled(void)
+{
+    enum { B = 0x1E0000 };
+    unsigned a_written = 0, b_wrong = 0, a_wrong = 0;
+    nv2a_set_scene_backend(xbox_vulkan_scene_backend());
+    s_scene_used = 1;
+    s_scene->sync(scene_host(), NV2A_SCENE_DROP_COLOR | NV2A_SCENE_DROP_DEPTH);
+    fill_noise(RT, 128 * 128 * 4, 41);
+    fill_noise(B, 128 * 128 * 4, 43);
+    if (!draw_small_solid(RT, 1, 0, 0))
+        return 0;
+    /* As in Mission 00, a semaphore cleans A before anything samples it. */
+    s_scene->sync(scene_host(), NV2A_SCENE_READ_SMALL);
+    /* A draw samples A (RT) as a linear texture. */
+    case_textured_blend();
+    s_gpu.blend_enable = 0;
+    s_gpu.texs[0] = (Texture){ .valid = 1, .color = 0x12, .width = 128, .height = 128,
+                               .pitch = 128 * 4, .offset = RT, .filter = 0x01012000u };
+    s_xf_unique = 0;
+    if (!scene_program_draw(6))
+        return 0;
+    if (!draw_small_solid(RT, 0, 1, 0) || !draw_small_solid(B, 0, 0, 1))
+        return 0;
+    {
+        static uint32_t before[128 * 128];
+        memcpy(before, surface(RT), sizeof before);
+        s_scene->sync(scene_host(), NV2A_SCENE_READ_SMALL);
+        a_written = memcmp(before, surface(RT), sizeof before) != 0;
+    }
+    for (unsigned i = 0; i < 128 * 128; ++i)
+        b_wrong += (surface(B)[i] & 0x00FFFFFFu) != 0x000000FFu;
+    s_scene->sync(scene_host(), NV2A_SCENE_READ_COLOR | NV2A_SCENE_DROP_COLOR);
+    for (unsigned i = 0; i < 128 * 128; ++i)
+        a_wrong += (surface(RT)[i] & 0x00FFFFFFu) != 0x0000FF00u;
+    printf("%-28s unsampled wrong %u, sampled written early %u, sampled wrong later %u\n",
+           "READ_SMALL skips sampled", b_wrong, a_written, a_wrong);
+    return !b_wrong && !a_written && !a_wrong;
+}
+
 int main(void)
 {
     LARGE_INTEGER hz, t0, t1;
@@ -670,12 +779,14 @@ int main(void)
     ok &= case_render_to_texture(1);
     ok &= case_render_to_texture(2);
     ok &= case_clears();
+    ok &= case_tight_rows();
     ok &= case_cpu_write_survives_readback();
     ok &= case_repeated_cpu_caption();
     ok &= case_zpass_count();
     ok &= case_zpass_discard();
     ok &= case_zpass_collect_keeps_colour();
     ok &= case_read_small();
+    ok &= case_read_small_skips_sampled();
 
     /* Throughput: 2000 small textured draws, then one readback. */
     QueryPerformanceFrequency(&hz);

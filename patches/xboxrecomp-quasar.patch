@@ -14042,10 +14042,10 @@ index c65632c..b1f4fd9 100644
      /* Drawn and skipped separately: "nothing appeared" and "every batch needed
 diff --git a/src/kernel/nv2a_pb_exec_scene.inc b/src/kernel/nv2a_pb_exec_scene.inc
 new file mode 100644
-index 0000000..2f4e838
+index 0000000..da273c0
 --- /dev/null
 +++ b/src/kernel/nv2a_pb_exec_scene.inc
-@@ -0,0 +1,679 @@
+@@ -0,0 +1,718 @@
 +/* Program-path draws on a GPU scene backend (nv2a_scene.h). Included by
 + * nv2a_pb_exec.c after the vertex transform, so it sees the executor's
 + * state, the transformed vertices and the texture helpers.
@@ -14140,7 +14140,7 @@ index 0000000..2f4e838
 +    scene_sync(NV2A_SCENE_READ_COLOR | NV2A_SCENE_DROP_COLOR | NV2A_SCENE_FLIP);
 +    s_scene_epoch++;
 +    if (s_scene_used && ++s_scene_flips % 120 == 0) {
-+        char line[512];
++        char line[1024];
 +        LARGE_INTEGER f;
 +        QueryPerformanceFrequency(&f);
 +        s_scene->stats(line, sizeof line);
@@ -14158,6 +14158,42 @@ index 0000000..2f4e838
 +        s_scene_syncs = s_scene_hash_bytes = s_scene_hash_qpc = s_scene_draw_qpc = 0;
 +        s_scene_tex_syncs = s_scene_rtt = 0;
 +    }
++}
++
++/* RECOMP_SCENE_TIGHT_ROWS=0: a surface always spans its clip rectangle. */
++static int scene_tight_rows(void)
++{
++    static int on = -1;
++    if (on < 0) {
++        const char *v = getenv("RECOMP_SCENE_TIGHT_ROWS");
++        on = !(v && v[0] == '0');
++    }
++    return on;
++}
++
++/* Rows [0, rows) hold every pixel these vertices can cover: positions are
++ * pixel coordinates once divided, so with every w positive coverage ends at
++ * the lowest vertex. A vertex at or behind the eye plane is clipped, and
++ * the clipped edge can reach any row: keep the clip height then. Mission 00
++ * draws its 640x480 scene with a 1024-row clip; as 1024 rows the surface
++ * overlapped the other 640x480 buffer and cost a full readback a frame. */
++static uint32_t scene_rows_covered(const Nv2aVshOutput *verts, uint32_t n, uint32_t rows)
++{
++    float ymax = 0.0f;
++    if (!scene_tight_rows())
++        return rows;
++    for (uint32_t i = 0; i < n; ++i) {
++        const float *p = verts[i].pos;
++        if (!(isfinite(p[0]) && isfinite(p[1]) && isfinite(p[2]) && isfinite(p[3])))
++            continue;                       /* never drawn */
++        if (!(p[3] > 0.0f))
++            return rows;
++        if (p[1] > ymax)
++            ymax = p[1];
++    }
++    if (ymax + 2.0f < (float)rows)
++        rows = (uint32_t)ymax + 2;
++    return rows;
 +}
 +
 +static void scene_target(Nv2aSceneTarget *t, uint32_t bpp)
@@ -14183,6 +14219,8 @@ index 0000000..2f4e838
 +    if ((bpp != 4 && bpp != 2) || !scene_ready())
 +        return 0;
 +    scene_target(&t, bpp);
++    if (scene_tight_rows() && y1 + 1 < t.rows)
++        t.rows = y1 + 1;
 +    s_scene_used = 1;
 +    return s_scene->clear_color(scene_host(), &t, rect, s_gpu.clear_color);
 +}
@@ -14651,6 +14689,7 @@ index 0000000..2f4e838
 +
 +    memset(&d->k, 0, sizeof(d->k));
 +    scene_target(&d->target, bpp);
++    d->target.rows = scene_rows_covered(verts, nverts, d->target.rows);
 +    d->blend_enable = s_gpu.blend_enable;
 +    d->blend_sfactor = s_gpu.blend_sfactor;
 +    d->blend_dfactor = s_gpu.blend_dfactor;
@@ -22138,10 +22177,10 @@ index 0000000..d9db5df
 +}
 diff --git a/src/video/nv2a_vk_scene.inc b/src/video/nv2a_vk_scene.inc
 new file mode 100644
-index 0000000..a216488
+index 0000000..2964d42
 --- /dev/null
 +++ b/src/video/nv2a_vk_scene.inc
-@@ -0,0 +1,1772 @@
+@@ -0,0 +1,1819 @@
 +/* Vulkan NV2A scene renderer. Included by fb_vulkan_present.c, which owns the
 + * device. See src/kernel/nv2a_scene.h for the contract with the executor.
 + *
@@ -22178,6 +22217,7 @@ index 0000000..a216488
 +    uint8_t *shadow;            /* guest rows as the GPU copy last matched them */
 +    VkFramebuffer fb[VS_DEPTHS + 1];
 +    VkImageView tex_view;       /* 2D-array view for render-to-texture reads */
++    int gpu_sampled;            /* a draw has read it as a texture */
 +    uint64_t last_flip;
 +} VsSurface;
 +
@@ -22246,6 +22286,11 @@ index 0000000..a216488
 +    uint64_t n_zpass_draws, n_zpass_collects, n_zpass_discards, n_rtt_draws, n_rtt_fallbacks;
 +    uint64_t rtt_serial;
 +    double wait_ms;
++    /* Per sync kind (0 flip, 1 small/semaphore, 2 other colour, 3 no read):
++     * submits, fence wait and copy-out time. */
++    uint64_t kind_submits[4];
++    double kind_wait_ms[4], kind_copy_ms[4], copy_t0;
++    int kind;
 +} s_vs;
 +
 +static void vs_tex_rebuild(void);
@@ -22584,12 +22629,23 @@ index 0000000..a216488
 +/* Does a sync with these flags write surface s back to guest memory? */
 +static int vs_reads_surface(const VsSurface *s, unsigned flags)
 +{
++    static int all_small = -1;
 +    if (!s->used || !s->dirty)
 +        return 0;
 +    if (flags & NV2A_SCENE_READ_COLOR)
 +        return 1;
++    /* A small target the GPU samples as a texture is the title's own
++     * intermediate; the one the CPU reads after a semaphore (Mission 00's
++     * lighting probe) is never sampled. Skipping the sampled ones removed
++     * about four of five semaphore submits a frame (g048).
++     * RECOMP_SCENE_SEM_READ=small reads every small target again. */
++    if (all_small < 0) {
++        const char *v = getenv("RECOMP_SCENE_SEM_READ");
++        all_small = v && !strcmp(v, "small");
++    }
 +    return (flags & NV2A_SCENE_READ_SMALL)
-+        && (uint64_t)s->gpu_rows * s->pitch <= NV2A_SCENE_SMALL_BYTES;
++        && (uint64_t)s->gpu_rows * s->pitch <= NV2A_SCENE_SMALL_BYTES
++        && (all_small || !s->gpu_sampled);
 +}
 +
 +static int vs_submit(const Nv2aSceneHost *host, unsigned flags)
@@ -22689,7 +22745,16 @@ index 0000000..a216488
 +        s_vs.disabled = 1;
 +        return 0;
 +    }
-+    s_vs.wait_ms += vs_now_ms() - t0;
++    {
++        int kind = (flags & NV2A_SCENE_FLIP) ? 0 : (flags & NV2A_SCENE_READ_COLOR) ? 2
++                 : (flags & NV2A_SCENE_READ_SMALL) ? 1 : 3;
++        double now = vs_now_ms();
++        s_vs.wait_ms += now - t0;
++        s_vs.kind_wait_ms[kind] += now - t0;
++        s_vs.kind_submits[kind]++;
++        s_vs.kind = kind;
++        s_vs.copy_t0 = now;
++    }
 +    s_vs.n_submits++;
 +    if (s_vs.query_used) {
 +        if (vkGetQueryPoolResults(s_vp.device, s_vs.queries, 0, s_vs.query_used,
@@ -22731,6 +22796,7 @@ index 0000000..a216488
 +                dst[k] = src[k] >= 1.0f ? NV2A_SCENE_ZFAR_RAW : src[k] / NV2A_SCENE_ZSCALE;
 +        s_vs.depth[i].dirty = 0;
 +    }
++    s_vs.kind_copy_ms[s_vs.kind] += vs_now_ms() - s_vs.copy_t0;
 +    return 1;
 +}
 +
@@ -22907,6 +22973,13 @@ index 0000000..a216488
 +                                  s->addr, (uint64_t)rows * s->pitch))
 +            continue;
 +        if (o->dirty) {
++            static uint64_t seen;
++            /* Name the pair every 600th time, a few times a run. */
++            if (seen++ % 600 == 0 && seen < 600 * 24)
++                fprintf(stderr, "[VK-SCENE] overlap: target %08X pitch %u rows %u (gpu %u) "
++                        "over dirty %08X pitch %u gpu rows %u, flip %llu\n",
++                        s->addr, s->pitch, rows, s->gpu_rows, o->addr, o->pitch, o->gpu_rows,
++                        (unsigned long long)s_vs.flips);
 +            s_vs.n_overlap_syncs++;
 +            vs_sync_internal(host, NV2A_SCENE_READ_COLOR);
 +        }
@@ -23822,10 +23895,15 @@ index 0000000..a216488
 +    int r = 0;
 +    if (!vs_enter())
 +        return 0;
-+    for (int i = 0; i < VS_SURFACES && !r; ++i) {
-+        const VsSurface *s = &s_vs.surf[i];
-+        r = s->used && s->dirty
-+         && vs_ranges_overlap(s->addr, (uint64_t)s->gpu_rows * s->pitch, addr, bytes);
++    /* Only texture setup asks: every surface it overlaps is being read by
++     * a draw. Mark clean ones too -- a semaphore readback usually cleaned
++     * the target before the draw that samples it (g049). */
++    for (int i = 0; i < VS_SURFACES; ++i) {
++        VsSurface *s = &s_vs.surf[i];
++        if (s->used && vs_ranges_overlap(s->addr, (uint64_t)s->gpu_rows * s->pitch, addr, bytes)) {
++            s->gpu_sampled = 1;
++            r |= s->dirty;
++        }
 +    }
 +    vs_leave();
 +    return r;
@@ -23846,7 +23924,8 @@ index 0000000..a216488
 +{
 +    snprintf(out, size,
 +             "draws=%llu tris=%llu clears=%llu passes=%llu submits=%llu wait=%.1fms "
-+             "readback=%lluKiB upload=%lluKiB tex_uploads=%llu tex=%lluKiB overlap_syncs=%llu cpu_merges=%llu zpass_draws=%llu zpass_collects=%llu zpass_discards=%llu rtt_draws=%llu rtt_fallbacks=%llu",
++             "readback=%lluKiB upload=%lluKiB tex_uploads=%llu tex=%lluKiB overlap_syncs=%llu cpu_merges=%llu zpass_draws=%llu zpass_collects=%llu zpass_discards=%llu rtt_draws=%llu rtt_fallbacks=%llu "
++             "kinds(flip/small/colour/none)=%llu/%llu/%llu/%llu wait=%.0f/%.0f/%.0f/%.0fms copy=%.0f/%.0f/%.0f/%.0fms",
 +             (unsigned long long)s_vs.n_draws, (unsigned long long)s_vs.n_tris,
 +             (unsigned long long)s_vs.n_clears, (unsigned long long)s_vs.n_passes,
 +             (unsigned long long)s_vs.n_submits, s_vs.wait_ms,
@@ -23860,7 +23939,14 @@ index 0000000..a216488
 +             (unsigned long long)s_vs.n_zpass_collects,
 +             (unsigned long long)s_vs.n_zpass_discards,
 +             (unsigned long long)s_vs.n_rtt_draws,
-+             (unsigned long long)s_vs.n_rtt_fallbacks);
++             (unsigned long long)s_vs.n_rtt_fallbacks,
++             (unsigned long long)s_vs.kind_submits[0], (unsigned long long)s_vs.kind_submits[1],
++             (unsigned long long)s_vs.kind_submits[2], (unsigned long long)s_vs.kind_submits[3],
++             s_vs.kind_wait_ms[0], s_vs.kind_wait_ms[1], s_vs.kind_wait_ms[2], s_vs.kind_wait_ms[3],
++             s_vs.kind_copy_ms[0], s_vs.kind_copy_ms[1], s_vs.kind_copy_ms[2], s_vs.kind_copy_ms[3]);
++    memset(s_vs.kind_submits, 0, sizeof(s_vs.kind_submits));
++    memset(s_vs.kind_wait_ms, 0, sizeof(s_vs.kind_wait_ms));
++    memset(s_vs.kind_copy_ms, 0, sizeof(s_vs.kind_copy_ms));
 +    s_vs.n_draws = s_vs.n_tris = s_vs.n_clears = s_vs.n_passes = s_vs.n_submits = 0;
 +    s_vs.n_readback_bytes = s_vs.n_upload_bytes = s_vs.n_tex_uploads = 0;
 +    s_vs.n_tex_bytes = s_vs.n_overlap_syncs = s_vs.n_cpu_merges = 0;
