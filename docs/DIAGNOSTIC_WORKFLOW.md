@@ -25,11 +25,11 @@ The current best candidate and its cadence are recorded in `analysis/CURRENT_STA
     -EnableKeyboardInput -LoadingFocus -DisableFileReadTrace -DisableRasterPerfTrace `
     -EnableNv2aNotifyWake -EnableVulkanTexturedBatch -EnableNv2aStageProfile -EnableVulkanScene -DirectTraceOutput
 python tools/Watch-Mission00EngineStartup.py <pid> iso/local-analysis/logs/<id> <exe> 0x<image-base> `
-    --expected-image-sha256 <sha> --expected-map-sha256 <map-sha> --followup-sample-seconds 30 `
+    --expected-image-sha256 <sha> --expected-map-sha256 <map-sha> --followup-sample-seconds 15 `
     --departure --measure-motion --nav-ms 150 --forward-segments 1
 ```
 
-Since g037 the game runs fast enough to meet enemy fire on the third forward segment, and the mech is destroyed there. Use `--forward-segments 1` for measurements. The `[VK-SCENE]` line in the run's `stderr.log` counts submits, readbacks, texture syncs and render-to-texture reads every 120 flips. `python tools/Sample-ThreadHotspots.py <pid> <map> --threads 4` samples where each thread spends its time.
+Since g037 the game runs fast enough to meet enemy fire: the mech is destroyed on the third forward segment, and from g052 even during a 30-second stationary cockpit sample. Measure with `--followup-sample-seconds 15 --forward-segments 1`. The `[VK-SCENE]` line in the run's `stderr.log` counts submits, readbacks, texture syncs and render-to-texture reads every 120 flips. `python tools/Sample-ThreadHotspots.py <pid> <map> --threads 4` samples where each thread spends its time.
 
 Renderer changes are checked without the game by the fixtures in `tests/nv2a_raster_batch` (`python run_mission_render_fixtures.py scene`, `vertices`, `depth`, `replay <capture>`). The 4-wide vertex interpreter is checked by `tests/nv2a_vsh/build.bat`.
 

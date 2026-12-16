@@ -566,7 +566,7 @@ if __name__ == "__main__":
     parser.add_argument("--profile-nv2a", action="store_true")
     parser.add_argument("--sample-ack-thread", action="store_true",
                         help="Sample CPU time and DMA positions in the stationary NV2A profile")
-    parser.add_argument("--followup-sample-seconds", type=int, choices=(30, 60), default=0)
+    parser.add_argument("--followup-sample-seconds", type=int, choices=(15, 30, 60), default=0)
     parser.add_argument("--measure-motion", action="store_true",
                         help="Measure each mapped forward segment, including input engagement")
     parser.add_argument("--nav-ms", type=int, choices=range(80, 351), default=350, metavar="80-350",

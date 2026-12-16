@@ -22177,10 +22177,10 @@ index 0000000..d9db5df
 +}
 diff --git a/src/video/nv2a_vk_scene.inc b/src/video/nv2a_vk_scene.inc
 new file mode 100644
-index 0000000..2964d42
+index 0000000..10400d0
 --- /dev/null
 +++ b/src/video/nv2a_vk_scene.inc
-@@ -0,0 +1,1819 @@
+@@ -0,0 +1,2009 @@
 +/* Vulkan NV2A scene renderer. Included by fb_vulkan_present.c, which owns the
 + * device. See src/kernel/nv2a_scene.h for the contract with the executor.
 + *
@@ -22204,6 +22204,12 @@ index 0000000..2964d42
 +    VS_IMAGE_H = 1024, VS_MAX_W = 1024, VS_QUERIES = 4096
 +};
 +#define VS_RING_BYTES ((VkDeviceSize)96u << 20)
++/* Recorded work goes out in segments. A segment that needs no readback is
++ * submitted without waiting (a "kick") so the GPU draws while the executor
++ * records the next one; each of the two slots owns its command buffers,
++ * fence, descriptor pools, occlusion queries and half of the ring. */
++enum { VS_SLOTS = 2 };
++#define VS_SLOT_BYTES (VS_RING_BYTES / VS_SLOTS)
 +#define VS_TEXTURE_IDLE_FLIPS 300u
 +
 +typedef struct { VkImage image; VkDeviceMemory memory; VkImageView view; } VsImage;
@@ -22236,6 +22242,17 @@ index 0000000..2964d42
 +    VsImage img;
 +    uint64_t last_segment, last_draw, last_flip;
 +} VsTexture;
++
++typedef struct {
++    VkCommandBuffer pre, main;
++    VkFence fence;
++    VkDescriptorPool pools[VS_POOLS];
++    uint32_t pool_count;
++    VkQueryPool queries;
++    uint32_t query_used, query_discard;
++    uint64_t segment;           /* the segment it carries while pending */
++    int pending;                /* submitted, fence not waited for yet */
++} VsSlot;
 +
 +static struct {
 +    int init_done, disabled;
@@ -22286,6 +22303,15 @@ index 0000000..2964d42
 +    uint64_t n_zpass_draws, n_zpass_collects, n_zpass_discards, n_rtt_draws, n_rtt_fallbacks;
 +    uint64_t rtt_serial;
 +    double wait_ms;
++    /* Segment slots: the live fields above (pre, main, fence, pools,
++     * queries, query counts) belong to slot[cur]. */
++    VsSlot slot[VS_SLOTS];
++    int cur;
++    VkDeviceSize ring_base;
++    uint64_t done_segments;     /* segments below this number have finished */
++    uint32_t seg_draws, kick_draws;
++    uint64_t n_kicks;
++    double kick_wait_ms;
 +    /* Per sync kind (0 flip, 1 small/semaphore, 2 other colour, 3 no read):
 +     * submits, fence wait and copy-out time. */
 +    uint64_t kind_submits[4];
@@ -22406,6 +22432,95 @@ index 0000000..2964d42
 +    return pass;
 +}
 +
++static double vs_now_ms(void)
++{
++    LARGE_INTEGER t, f;
++    QueryPerformanceCounter(&t);
++    QueryPerformanceFrequency(&f);
++    return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
++}
++
++/* Make slot k's resources the live ones. */
++static void vs_slot_load(int k)
++{
++    VsSlot *s = &s_vs.slot[k];
++    s_vs.pre = s->pre;
++    s_vs.main = s->main;
++    s_vs.fence = s->fence;
++    memcpy(s_vs.pools, s->pools, sizeof(s_vs.pools));
++    s_vs.pool_count = s->pool_count;
++    s_vs.queries = s->queries;
++    s_vs.query_used = s->query_used;
++    s_vs.query_discard = s->query_discard;
++    s_vs.ring_base = (VkDeviceSize)k * VS_SLOT_BYTES;
++    s_vs.cur = k;
++}
++
++/* Keep the live resources' state in slot[cur]. */
++static void vs_slot_save(void)
++{
++    VsSlot *s = &s_vs.slot[s_vs.cur];
++    memcpy(s->pools, s_vs.pools, sizeof(s->pools));
++    s->pool_count = s_vs.pool_count;
++    s->query_used = s_vs.query_used;
++    s->query_discard = s_vs.query_discard;
++}
++
++/* Wait for a kicked slot and fold in its occlusion counts. */
++static int vs_slot_finish(int k)
++{
++    VsSlot *s = &s_vs.slot[k];
++    double t0;
++    if (!s->pending)
++        return 1;
++    t0 = vs_now_ms();
++    if (vkWaitForFences(s_vp.device, 1, &s->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
++        s_vs.disabled = 1;
++        return 0;
++    }
++    s_vs.kick_wait_ms += vs_now_ms() - t0;
++    s->pending = 0;
++    if (s->segment + 1 > s_vs.done_segments)
++        s_vs.done_segments = s->segment + 1;
++    if (s->query_used > s->query_discard) {
++        if (vkGetQueryPoolResults(s_vp.device, s->queries, 0, s->query_used,
++                                  (size_t)s->query_used * sizeof(uint64_t), s_vs.query_results,
++                                  sizeof(uint64_t),
++                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS) {
++            s_vs.disabled = 1;
++            return 0;
++        }
++        for (uint32_t q = s->query_discard; q < s->query_used; ++q)
++            s_vs.zpass_samples += s_vs.query_results[q];
++    }
++    s->query_used = s->query_discard = 0;
++    return 1;
++}
++
++/* Wait for every kicked slot other than the live one. */
++static int vs_finish_kicked(void)
++{
++    int ok = 1;
++    for (int k = 0; k < VS_SLOTS; ++k)
++        if (k != s_vs.cur)
++            ok &= vs_slot_finish(k);
++    return ok;
++}
++
++static int vs_any_kicked(void)
++{
++    for (int k = 0; k < VS_SLOTS; ++k)
++        if (k != s_vs.cur && s_vs.slot[k].pending)
++            return 1;
++    return 0;
++}
++
++/* Is a texture last read in segment `seg` possibly still in use? */
++static int vs_segment_busy(uint64_t seg)
++{
++    return seg >= s_vs.done_segments;
++}
++
 +static int vs_init(void)
 +{
 +    VkPhysicalDeviceProperties props;
@@ -22469,12 +22584,14 @@ index 0000000..2964d42
 +    cbs.commandPool = s_vs.commands;
 +    cbs.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 +    cbs.commandBufferCount = 2;
-+    if (vkAllocateCommandBuffers(s_vp.device, &cbs, buffers) != VK_SUCCESS)
-+        return 0;
-+    s_vs.pre = buffers[0];
-+    s_vs.main = buffers[1];
-+    if (vkCreateFence(s_vp.device, &fence, NULL, &s_vs.fence) != VK_SUCCESS)
-+        return 0;
++    for (int k = 0; k < VS_SLOTS; ++k) {
++        if (vkAllocateCommandBuffers(s_vp.device, &cbs, buffers) != VK_SUCCESS)
++            return 0;
++        s_vs.slot[k].pre = buffers[0];
++        s_vs.slot[k].main = buffers[1];
++        if (vkCreateFence(s_vp.device, &fence, NULL, &s_vs.slot[k].fence) != VK_SUCCESS)
++            return 0;
++    }
 +    if (!vp_create_host_buffer(VS_RING_BYTES,
 +                               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
 +                               | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
@@ -22491,23 +22608,35 @@ index 0000000..2964d42
 +        qp.queryType = VK_QUERY_TYPE_OCCLUSION;
 +        qp.queryCount = VS_QUERIES;
 +        s_vs.query_results = (uint64_t *)malloc(VS_QUERIES * sizeof(uint64_t));
-+        if (!s_vs.query_results
-+            || vkCreateQueryPool(s_vp.device, &qp, NULL, &s_vs.queries) != VK_SUCCESS)
-+            s_vs.queries = VK_NULL_HANDLE;   /* ZPASS draws stay on the CPU */
++        for (int k = 0; k < VS_SLOTS; ++k)
++            if (!s_vs.query_results
++                || vkCreateQueryPool(s_vp.device, &qp, NULL, &s_vs.slot[k].queries) != VK_SUCCESS) {
++                for (int j = 0; j < k; ++j)
++                    vkDestroyQueryPool(s_vp.device, s_vs.slot[j].queries, NULL);
++                for (int j = 0; j < VS_SLOTS; ++j)
++                    s_vs.slot[j].queries = VK_NULL_HANDLE;  /* ZPASS draws stay on the CPU */
++                break;
++            }
 +    }
++    {
++        const char *v = getenv("RECOMP_SCENE_KICK_DRAWS");
++        s_vs.kick_draws = v ? (uint32_t)strtoul(v, NULL, 10) : 192u;
++    }
++    s_vs.cur = 0;
++    vs_slot_load(0);
 +    s_vs.pass_depth = -1;
 +    s_vs.disabled = 0;
-+    fprintf(stderr, "[Vulkan scene] renderer ready (ring %u MiB, zpass queries %s)\n",
-+            (unsigned)(VS_RING_BYTES >> 20), s_vs.queries ? "on" : "off");
++    fprintf(stderr, "[Vulkan scene] renderer ready (ring %u MiB, zpass queries %s, kick every %u draws)\n",
++            (unsigned)(VS_RING_BYTES >> 20), s_vs.queries ? "on" : "off", s_vs.kick_draws);
 +    return 1;
 +}
 +
 +static int vs_alloc(VkDeviceSize bytes, VkDeviceSize align, VkDeviceSize *offset)
 +{
 +    VkDeviceSize at = (s_vs.ring_used + align - 1) / align * align;
-+    if (at + bytes > VS_RING_BYTES)
++    if (at + bytes > VS_SLOT_BYTES)
 +        return 0;
-+    *offset = at;
++    *offset = s_vs.ring_base + at;
 +    s_vs.ring_used = at + bytes;
 +    return 1;
 +}
@@ -22531,6 +22660,10 @@ index 0000000..2964d42
 +    s_vs.ring_used = 0;
 +    s_vs.recording = 1;
 +    s_vs.query_used = 0;
++    s_vs.query_discard = 0;
++    s_vs.seg_draws = 0;
++    /* Uploads in pre must not overtake a kicked segment still reading. */
++    vs_barrier(s_vs.pre);
 +    if (s_vs.queries)
 +        vkCmdResetQueryPool(s_vs.pre, s_vs.queries, 0, VS_QUERIES);
 +    s_vs.bound = VK_NULL_HANDLE;
@@ -22584,14 +22717,6 @@ index 0000000..2964d42
 +    s_vs.readback_map = mapped;
 +    s_vs.readback_size = bytes;
 +    return 1;
-+}
-+
-+static double vs_now_ms(void)
-+{
-+    LARGE_INTEGER t, f;
-+    QueryPerformanceCounter(&t);
-+    QueryPerformanceFrequency(&f);
-+    return (double)t.QuadPart * 1000.0 / (double)f.QuadPart;
 +}
 +
 +/* Copy a surface's GPU rows to guest memory. Pixels the guest CPU changed
@@ -22658,6 +22783,7 @@ index 0000000..2964d42
 +    int read_surf[VS_SURFACES] = {0}, read_depth[VS_DEPTHS] = {0};
 +    VkResult result;
 +    double t0;
++    uint64_t submitted;
 +
 +    if (!s_vs.recording)
 +        return 1;
@@ -22724,7 +22850,7 @@ index 0000000..2964d42
 +                             0, NULL, 0, NULL);
 +    }
 +    s_vs.recording = 0;
-+    s_vs.segment++;
++    submitted = s_vs.segment++;
 +    if (vkEndCommandBuffer(s_vs.pre) != VK_SUCCESS
 +        || vkEndCommandBuffer(s_vs.main) != VK_SUCCESS
 +        || vkResetFences(s_vp.device, 1, &s_vs.fence) != VK_SUCCESS) {
@@ -22756,6 +22882,11 @@ index 0000000..2964d42
 +        s_vs.copy_t0 = now;
 +    }
 +    s_vs.n_submits++;
++    /* Earlier kicked segments finished first: same queue. */
++    if (!vs_finish_kicked())
++        return 0;
++    if (submitted + 1 > s_vs.done_segments)
++        s_vs.done_segments = submitted + 1;
 +    if (s_vs.query_used) {
 +        if (vkGetQueryPoolResults(s_vp.device, s_vs.queries, 0, s_vs.query_used,
 +                                  (size_t)s_vs.query_used * sizeof(uint64_t), s_vs.query_results,
@@ -22835,6 +22966,9 @@ index 0000000..2964d42
 +     * nothing to wait for; mark the recorded queries as discarded. Waiting
 +     * here cost a submit per clear, seven a frame outdoors (g028). */
 +    if (flags & NV2A_SCENE_ZPASS_DISCARD) {
++        for (int k = 0; k < VS_SLOTS; ++k)
++            if (k != s_vs.cur && s_vs.slot[k].pending)
++                s_vs.slot[k].query_discard = s_vs.slot[k].query_used;
 +        s_vs.query_discard = s_vs.query_used;
 +        s_vs.zpass_samples = 0;
 +        s_vs.n_zpass_discards++;
@@ -22865,6 +22999,10 @@ index 0000000..2964d42
 +    if (!s_vs.recording && (nread || depth_reads) && !vs_begin())
 +        return 1;
 +    if (s_vs.recording && !vs_submit(host, flags))
++        return 1;
++    /* Whatever the caller does next (destroy, evict, read memory) needs the
++     * GPU idle, kicked segments included. */
++    if (!vs_finish_kicked())
 +        return 1;
 +    /* Another surface whose memory a readback just rewrote is stale now. */
 +    for (int r = 0; r < nread; ++r)
@@ -22937,7 +23075,7 @@ index 0000000..2964d42
 +                    if (!lru || s_vs.surf[i].last_flip < lru->last_flip)
 +                        lru = &s_vs.surf[i];
 +            }
-+            if (s_vs.recording) {
++            if (s_vs.recording || vs_any_kicked()) {
 +                /* The recording may still use the victim's image. */
 +                vs_sync_internal(host, 0);
 +            }
@@ -23196,7 +23334,7 @@ index 0000000..2964d42
 +    }
 +    bytes = (VkDeviceSize)src->width * src->height * 4 * layers;
 +    if (!src->width || !src->height || src->width > 4096 || src->height > 4096
-+        || bytes > VS_RING_BYTES / 2)
++        || bytes > VS_SLOT_BYTES / 2)
 +        return s_vs.white.view;
 +    /* The same texture with new content -- a render target the title
 +     * redraws every frame -- reuses the old copy's image when no recorded
@@ -23207,7 +23345,7 @@ index 0000000..2964d42
 +        VsTexture *c = &s_vs.tex[i];
 +        if (c->used && c->key == src->key && c->w == src->width && c->h == src->height
 +            && c->layers == layers && c->img.image && c->last_draw != s_vs.draw_stamp
-+            && !(s_vs.recording && c->last_segment == s_vs.segment)) {
++            && !vs_segment_busy(c->last_segment)) {
 +            c->used = 0;
 +            vs_tex_rebuild();
 +            t = c;
@@ -23223,8 +23361,7 @@ index 0000000..2964d42
 +            VsTexture *lru = NULL;
 +            for (uint32_t i = 0; i < VS_TEXTURES; ++i) {
 +                VsTexture *c = &s_vs.tex[i];
-+                if (c->last_draw == s_vs.draw_stamp
-+                    || (s_vs.recording && c->last_segment == s_vs.segment))
++                if (c->last_draw == s_vs.draw_stamp || vs_segment_busy(c->last_segment))
 +                    continue;
 +                if (!lru || c->last_flip < lru->last_flip)
 +                    lru = c;
@@ -23560,6 +23697,47 @@ index 0000000..2964d42
 +    vkCmdSetScissor(s_vs.main, 0, 1, &rect);
 +}
 +
++/* Submit the recording without waiting and continue in the other slot,
++ * waiting only if that slot's previous segment is still on the GPU. */
++static int vs_kick(void)
++{
++    VkCommandBuffer cbs[2];
++    VkSubmitInfo submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
++    VkResult result;
++    VsSlot *s = &s_vs.slot[s_vs.cur];
++
++    vs_end_pass();
++    if (vkEndCommandBuffer(s_vs.pre) != VK_SUCCESS || vkEndCommandBuffer(s_vs.main) != VK_SUCCESS
++        || vkResetFences(s_vp.device, 1, &s_vs.fence) != VK_SUCCESS) {
++        s_vs.disabled = 1;
++        return 0;
++    }
++    cbs[0] = s_vs.pre;
++    cbs[1] = s_vs.main;
++    submit.commandBufferCount = 2;
++    submit.pCommandBuffers = cbs;
++    EnterCriticalSection(&s_vp.queue_lock);
++    result = vkQueueSubmit(s_vp.graphics_queue, 1, &submit, s_vs.fence);
++    LeaveCriticalSection(&s_vp.queue_lock);
++    if (result != VK_SUCCESS) {
++        fprintf(stderr, "[Vulkan scene] kick failed (%d); falling back to CPU\n", (int)result);
++        s_vs.disabled = 1;
++        return 0;
++    }
++    vs_slot_save();
++    s->segment = s_vs.segment++;
++    s->pending = 1;
++    s_vs.recording = 0;
++    s_vs.n_kicks++;
++    s_vs.bound = VK_NULL_HANDLE;
++    s_vs.last_set = VK_NULL_HANDLE;
++    s_vs.last_k_valid = 0;
++    if (!vs_slot_finish((s_vs.cur + 1) % VS_SLOTS))
++        return 0;
++    vs_slot_load((s_vs.cur + 1) % VS_SLOTS);
++    return 1;
++}
++
 +static int vs_draw_locked(const Nv2aSceneHost *host, const Nv2aSceneDraw *d)
 +{
 +    VkImageView views[4];
@@ -23577,6 +23755,8 @@ index 0000000..2964d42
 +    if (d->count_zpass && !s_vs.queries)
 +        return 0;                       /* cannot count exactly: CPU path */
 +    s_vs.draw_stamp++;
++    if (s_vs.recording && s_vs.kick_draws && s_vs.seg_draws >= s_vs.kick_draws && !vs_kick())
++        return 0;
 +    if (!vs_begin())
 +        return 0;
 +    for (int st = 0; st < 4; ++st)
@@ -23594,9 +23774,9 @@ index 0000000..2964d42
 +    need = 2 * s_vs.ubo_align + sizeof(Nv2aSceneConstants)
 +         + (VkDeviceSize)d->vertex_count * sizeof(Nv2aVshOutput) + 16
 +         + (VkDeviceSize)d->index_count * 2 + 16;
-+    if (need > VS_RING_BYTES / 4)
++    if (need > VS_SLOT_BYTES / 4)
 +        return 0;
-+    if (s_vs.ring_used + need > VS_RING_BYTES
++    if (s_vs.ring_used + need > VS_SLOT_BYTES
 +        || (d->count_zpass && s_vs.query_used >= VS_QUERIES)
 +        || (s_vs.pool_count == VS_POOLS && s_vs.pool_index == VS_POOLS - 1
 +            && s_vs.pool_sets == VS_SETS_PER_POOL)) {
@@ -23702,6 +23882,7 @@ index 0000000..2964d42
 +    if (s_vs.pass_depth >= 0 && d->target.use_depth && d->depth_write)
 +        s_vs.depth[s_vs.pass_depth].dirty = 1;
 +    s_vs.n_draws++;
++    s_vs.seg_draws++;
 +    s_vs.n_tris += d->index_count / 3;
 +    return 1;
 +}
@@ -23816,16 +23997,22 @@ index 0000000..2964d42
 +    vs_destroy_image(&s_vs.white);
 +    for (uint32_t i = 0; i < s_vs.pipe_count; ++i)
 +        vkDestroyPipeline(s_vp.device, s_vs.pipes[i].pipeline, NULL);
-+    for (uint32_t i = 0; i < s_vs.pool_count; ++i)
-+        vkDestroyDescriptorPool(s_vp.device, s_vs.pools[i], NULL);
++    vs_slot_save();
++    for (int k = 0; k < VS_SLOTS; ++k) {
++        VsSlot *s = &s_vs.slot[k];
++        if (s->pending && s->fence)
++            vkWaitForFences(s_vp.device, 1, &s->fence, VK_TRUE, UINT64_MAX);
++        for (uint32_t i = 0; i < s->pool_count; ++i)
++            vkDestroyDescriptorPool(s_vp.device, s->pools[i], NULL);
++        if (s->fence) vkDestroyFence(s_vp.device, s->fence, NULL);
++        if (s->queries) vkDestroyQueryPool(s_vp.device, s->queries, NULL);
++    }
 +    if (s_vs.ring_map) vkUnmapMemory(s_vp.device, s_vs.ring_memory);
 +    if (s_vs.ring) vkDestroyBuffer(s_vp.device, s_vs.ring, NULL);
 +    if (s_vs.ring_memory) vkFreeMemory(s_vp.device, s_vs.ring_memory, NULL);
 +    if (s_vs.readback_map) vkUnmapMemory(s_vp.device, s_vs.readback_memory);
 +    if (s_vs.readback) vkDestroyBuffer(s_vp.device, s_vs.readback, NULL);
 +    if (s_vs.readback_memory) vkFreeMemory(s_vp.device, s_vs.readback_memory, NULL);
-+    if (s_vs.fence) vkDestroyFence(s_vp.device, s_vs.fence, NULL);
-+    if (s_vs.queries) vkDestroyQueryPool(s_vp.device, s_vs.queries, NULL);
 +    free(s_vs.query_results);
 +    if (s_vs.commands) vkDestroyCommandPool(s_vp.device, s_vs.commands, NULL);
 +    if (s_vs.vs) vkDestroyShaderModule(s_vp.device, s_vs.vs, NULL);
@@ -23924,7 +24111,7 @@ index 0000000..2964d42
 +{
 +    snprintf(out, size,
 +             "draws=%llu tris=%llu clears=%llu passes=%llu submits=%llu wait=%.1fms "
-+             "readback=%lluKiB upload=%lluKiB tex_uploads=%llu tex=%lluKiB overlap_syncs=%llu cpu_merges=%llu zpass_draws=%llu zpass_collects=%llu zpass_discards=%llu rtt_draws=%llu rtt_fallbacks=%llu "
++             "readback=%lluKiB upload=%lluKiB tex_uploads=%llu tex=%lluKiB overlap_syncs=%llu cpu_merges=%llu zpass_draws=%llu zpass_collects=%llu zpass_discards=%llu rtt_draws=%llu rtt_fallbacks=%llu kicks=%llu kick_wait=%.0fms "
 +             "kinds(flip/small/colour/none)=%llu/%llu/%llu/%llu wait=%.0f/%.0f/%.0f/%.0fms copy=%.0f/%.0f/%.0f/%.0fms",
 +             (unsigned long long)s_vs.n_draws, (unsigned long long)s_vs.n_tris,
 +             (unsigned long long)s_vs.n_clears, (unsigned long long)s_vs.n_passes,
@@ -23940,6 +24127,7 @@ index 0000000..2964d42
 +             (unsigned long long)s_vs.n_zpass_discards,
 +             (unsigned long long)s_vs.n_rtt_draws,
 +             (unsigned long long)s_vs.n_rtt_fallbacks,
++             (unsigned long long)s_vs.n_kicks, s_vs.kick_wait_ms,
 +             (unsigned long long)s_vs.kind_submits[0], (unsigned long long)s_vs.kind_submits[1],
 +             (unsigned long long)s_vs.kind_submits[2], (unsigned long long)s_vs.kind_submits[3],
 +             s_vs.kind_wait_ms[0], s_vs.kind_wait_ms[1], s_vs.kind_wait_ms[2], s_vs.kind_wait_ms[3],
@@ -23952,6 +24140,8 @@ index 0000000..2964d42
 +    s_vs.n_tex_bytes = s_vs.n_overlap_syncs = s_vs.n_cpu_merges = 0;
 +    s_vs.n_zpass_draws = s_vs.n_zpass_collects = s_vs.n_zpass_discards = s_vs.n_rtt_draws = 0;
 +    s_vs.n_rtt_fallbacks = 0;
++    s_vs.n_kicks = 0;
++    s_vs.kick_wait_ms = 0.0;
 +    s_vs.wait_ms = 0.0;
 +}
 +
@@ -23961,7 +24151,7 @@ index 0000000..2964d42
 +    if (!vs_enter())
 +        return 0;
 +    if (s_vs.init_done) {
-+        if (s_vs.recording && s_vs.query_used)
++        if ((s_vs.recording && s_vs.query_used) || vs_any_kicked())
 +            vs_sync_internal(host, 0);
 +        samples = s_vs.zpass_samples;
 +        s_vs.zpass_samples = 0;
