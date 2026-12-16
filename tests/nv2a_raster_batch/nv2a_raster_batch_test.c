@@ -56,8 +56,9 @@ void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
 void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
 void xbox_Nv2aFrameCounterFlip(void) {}
 volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
-void nv2a_pgraph_notify(uint32_t subchannel, uint32_t method, uint32_t param)
-{ (void)subchannel; (void)method; (void)param; }
+void nv2a_pgraph_notify(uint32_t subchannel, uint32_t method, uint32_t param,
+                        Nv2aNotifyTiming *timing)
+{ (void)subchannel; (void)method; (void)param; (void)timing; }
 NV2AState *nv2a_get_state(void) { return NULL; }
 void pgraph_write(void *opaque, hwaddr addr, uint64_t val, unsigned int size)
 { (void)opaque; (void)addr; (void)val; (void)size; }
@@ -191,6 +192,50 @@ static int check_program_lines(void)
     return 0;
 }
 
+static uint32_t draw_first_triangle_report(void)
+{
+    uint32_t count;
+    m(0x17C8, 0);
+    m(0x17FC, 5);
+    m(0x1810, 2u << 24);
+    m(0x17FC, 0);
+    m(0x17D0, 0x4000);
+    memcpy(&count, s_mem + 0x4008, sizeof count);
+    return count;
+}
+
+static int check_masked_depth_and_report(void)
+{
+    uint32_t first, second, rejected, after_rejection;
+
+    memset(s_mem + COLOR_AT, 0, W * H * 4);
+    m(0x030C, 1);      /* Depth test. */
+    m(0x0354, 0x201);  /* LESS. */
+    m(0x035C, 1);      /* Depth writes. */
+    m(0x1D8C, 0xFFFFFF00u);
+    m(0x1D94, 1);      /* Clear depth. */
+    m(0x17CC, 1);
+    m(0x0358, 0);
+    first = draw_first_triangle_report();
+    for (unsigned i = 0; i < W * H * 4; i++)
+        if (s_mem[COLOR_AT + i])
+            return 0;
+    m(0x0358, 0x01010101u);
+    second = draw_first_triangle_report();
+
+    m(0x1D94, 1);
+    m(0x0358, 0);
+    m(0x0300, 1);
+    m(0x033C, 0x200);  /* NEVER. An alpha-rejected draw must not write depth. */
+    rejected = draw_first_triangle_report();
+    m(0x0300, 0);
+    m(0x0358, 0x01010101u);
+    after_rejection = draw_first_triangle_report();
+    printf("masked depth and reports: %u %u %u %u\n",
+           first, second, rejected, after_rejection);
+    return first > 0 && second == 0 && rejected == 0 && after_rejection == first;
+}
+
 int main(int argc, char **argv)
 {
     static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
@@ -283,6 +328,8 @@ int main(int argc, char **argv)
         printf("FAIL\n");
         return 1;
     }
+    if (program && !check_masked_depth_and_report())
+        return 1;
     printf("PASS\n");
     return 0;
 }

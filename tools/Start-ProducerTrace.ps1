@@ -37,7 +37,9 @@ param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')]
     [string]$RunName,
 
-    [ValidateRange(300, 43200)]
+    # Lower bound 30 s permits short launch smoke checks (for example the
+    # launcher-contract check).
+    [ValidateRange(30, 43200)]
     [int]$WatchdogSeconds = 900,
 
 # One in-process snapshot at this many seconds after launch. This is
@@ -62,8 +64,13 @@ param(
     [ValidateRange(60, 3600)]
     [int]$Nv2aProgressPlateauSeconds = 240,
 
-    [ValidateRange(1, 1800)]
+    [switch]$CaptureDcf4AtNv2aPlateau,
+
+    [ValidateRange(1, 108000)]
     [int]$FramebufferDumpInterval = 1800,
+
+    [ValidateRange(0, 32)]
+    [int]$FramebufferHistoryCount = 8,
 
     [ValidateRange(60, 1800)]
     [int]$Dcf4WaitHangSeconds = 120,
@@ -87,17 +94,29 @@ param(
 
     [switch]$EnableRingPollTrace,
 
+    [switch]$EnableRingPollTraceImmediately,
+
     [switch]$EnableDcf4GateTrace,
 
     [switch]$EnableDcf4CallbackTrace,
 
     [switch]$EnableDcf4QueueTrace,
 
+    [switch]$EnablePilotRecordTrace,
+
     [switch]$EnableDispatchGateTrace,
 
     [switch]$EnableGuestDeviceEntryTrace,
 
+    [switch]$EnableSbDevicePathTrace,
+
     [switch]$EnableMemoryReserveTrace,
+
+    [switch]$EnableExtendedVma,
+
+    [switch]$EnableContiguousAllocTrace,
+
+    [switch]$EnableContiguousDsPageTrace,
 
     [switch]$EnableAllFileReadTrace,
 
@@ -109,7 +128,12 @@ param(
 
     [switch]$DisableRasterPerfTrace,
 
+    [ValidateRange(1, 16)]
+    [int]$RasterThreads = 4,
+
     [switch]$EnableDmaAckTrace,
+
+    [switch]$UseDmaOrderWalk,
 
     [switch]$EnableNv2aPushbufferTrace,
 
@@ -149,6 +173,12 @@ param(
 
     [switch]$EnableFileOpenTargetTrace,
 
+    [ValidateRange(0, 1000000)]
+    [int]$FileOpenTargetSkipCount = 0,
+
+    [ValidateRange(64, 8192)]
+    [int]$FileOpenTargetLimit = 2048,
+
     [switch]$DisableWaitTraceLog,
 
     [switch]$DisableLoadPassTrace,
@@ -162,6 +192,16 @@ param(
     [switch]$EnableFileCallerTrace,
 
     [switch]$EnableFileIoDetailTrace,
+
+    [switch]$EnableBinkObjectTrace,
+
+    [switch]$EnableBinkWaitTrace,
+
+    [switch]$EnableBinkIoTrace,
+
+    [switch]$EnableBinkAbiTrace,
+
+    [switch]$EnableHeapReclaim,
 
     [switch]$EnableFileCopyReadTrace,
 
@@ -184,6 +224,13 @@ param(
 
     [switch]$EnablePreloadAssetTrace,
 
+    [switch]$EnableMode2ReadinessTrace,
+
+    # At a confirmed mode-2 loader plateau, sample native contexts in
+    # ucrtbase.dll and copy a bounded window at RCX. Each sampled thread is
+    # resumed immediately; no guest memory or game code is changed.
+    [switch]$CaptureMode2WorkerContext,
+
     [switch]$EnableGuestCpuTrace,
 
     [switch]$EnableThreadSuspendTrace,
@@ -200,6 +247,10 @@ param(
 
     [switch]$EnableDsoundSurfaceTrace,
 
+    [switch]$EnableSurfaceDmaTrace,
+
+    [switch]$EnableSurfaceReserveTrace,
+
     [switch]$EnableTextureSampleTrace,
 
     [switch]$EnableXbeSectionTrace,
@@ -208,9 +259,23 @@ param(
 
     [switch]$EnableAllWaitTrace,
 
+    [switch]$EnableInvalidWaitTrace,
+
     [switch]$EnableMmioTrace,
 
+    [switch]$EnableApuMmioTrace,
+
     [switch]$EnablePacketTimingTrace,
+
+    [switch]$EnableNv2aStageProfile,
+
+    [switch]$EnableNv2aMethodFrame,
+
+    [switch]$EnableNv2aNotifyWake,
+
+    [switch]$EnableVulkanTexturedBatch,
+
+    [switch]$EnableVulkanScene,
 
     [switch]$EnableGuestWriteBreakpoint,
 
@@ -227,10 +292,100 @@ param(
 
     [string]$ExecutablePath,
 
-    [string]$SaveDirectory = (Join-Path $PSScriptRoot '..\iso\local-analysis\saves-m3-route-file-read-copy-20261023')
+    # Permit a deliberately retained historical executable only when its exact
+    # SHA-256 is supplied and verified. This supports reproducing a known-good
+    # run after later diagnostic sources have changed.
+    [ValidatePattern('^[A-Fa-f0-9]{64}$')]
+    [string]$ExpectedExecutableSha256,
+
+    [string]$ExpectedRuntimeProfile,
+
+    [string]$SaveDirectory = (Join-Path $PSScriptRoot '..\iso\local-analysis\saves-m3-route-file-read-copy-20261023'),
+
+    # Optional command-line arguments for the game, as a JSON array of
+    # strings, e.g. the Project Quasar launcher contract
+    # '["--quasar-contract","1","--game-data","C:\\...",...]'. Each element
+    # is passed as one Windows argument (quoted as CommandLineToArgvW
+    # expects). Requires -DirectTraceOutput. Default: no arguments.
+    [string]$RuntimeArgumentsJson,
+
+    # Start the game the way the launcher does: no RECOMP_* or QUASAR_*
+    # variables at all (the trace profile is not applied, and inherited
+    # values are removed for the child and restored afterwards). Default off.
+    [switch]$CleanEnvironment
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Get-ProducerRuntimeProfile([string[]]$Lines, [string]$RunDirectory) {
+    $profile = @{}
+    $prefix = [IO.Path]::GetFullPath($RunDirectory).TrimEnd('\') + '\'
+    foreach ($line in $Lines) {
+        if ($line.StartsWith('EXECUTABLE_PATH=')) { break }
+        if ($line -notmatch '^(?<key>(?:EFFECTIVE_ENV_)?RECOMP_[A-Z0-9_]+)=(?<value>.*)$') { continue }
+        $value = $Matches.value
+        if ($value.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            $value = '<run>\' + $value.Substring($prefix.Length)
+        }
+        $profile.Add($Matches.key, $value)
+    }
+    return $profile
+}
+
+function Assert-ProducerRuntimeProfile([hashtable]$Expected, [hashtable]$Actual) {
+    if ($Expected.Count -eq 0 -or $Actual.Count -eq 0) { throw 'Runtime profile is empty.' }
+    $keys = @($Expected.Keys) + @($Actual.Keys) | Sort-Object -Unique
+    $different = @($keys | Where-Object {
+        -not $Expected.ContainsKey($_) -or -not $Actual.ContainsKey($_) -or $Expected[$_] -cne $Actual[$_]
+    })
+    if ($different.Count) { throw "Runtime profile differs before launch: $($different -join ', ')" }
+}
+
+# Quote one argument so CommandLineToArgvW / the MSVC CRT read it back intact.
+function ConvertTo-WindowsCommandLineArgument([string]$Value) {
+    if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
+    $builder = [Text.StringBuilder]::new('"')
+    $backslashes = 0
+    foreach ($ch in $Value.ToCharArray()) {
+        if ($ch -eq '\') { $backslashes++; continue }
+        if ($ch -eq '"') {
+            [void]$builder.Append('\', 2 * $backslashes + 1)
+        } elseif ($backslashes) {
+            [void]$builder.Append('\', $backslashes)
+        }
+        $backslashes = 0
+        [void]$builder.Append($ch)
+    }
+    [void]$builder.Append('\', 2 * $backslashes)
+    [void]$builder.Append('"')
+    $builder.ToString()
+}
+
+# Validate optional game arguments before any allowance is claimed.
+if ($CleanEnvironment -and -not $DirectTraceOutput) {
+    throw '-CleanEnvironment requires -DirectTraceOutput.'
+}
+$runtimeArguments = @()
+$runtimeCommandLine = $null
+if (-not [string]::IsNullOrWhiteSpace($RuntimeArgumentsJson)) {
+    if (-not $DirectTraceOutput) {
+        throw '-RuntimeArgumentsJson requires -DirectTraceOutput.'
+    }
+    $parsedArguments = ConvertFrom-Json -InputObject $RuntimeArgumentsJson -ErrorAction Stop
+    if ($null -eq $parsedArguments -or $RuntimeArgumentsJson.TrimStart()[0] -ne '[') {
+        throw '-RuntimeArgumentsJson must be a JSON array of strings.'
+    }
+    foreach ($argument in @($parsedArguments)) {
+        if ($argument -isnot [string]) { throw '-RuntimeArgumentsJson must contain only strings.' }
+        $runtimeArguments += $argument
+    }
+    if ($runtimeArguments.Count -eq 0 -or $runtimeArguments.Count -gt 32) {
+        throw '-RuntimeArgumentsJson must contain between 1 and 32 arguments.'
+    }
+    $runtimeCommandLine = ($runtimeArguments | ForEach-Object { ConvertTo-WindowsCommandLineArgument $_ }) -join ' '
+}
+. (Join-Path $PSScriptRoot 'DiagnosticSafety.ps1')
+Assert-DiagnosticDiskSpace -WorkspaceRoot (Split-Path -Parent $PSScriptRoot) -ReserveBytes ([long]$RunStorageBudgetMiB * 1MB)
 
 if (-not ('ProducerTraceAllocatedBytes' -as [type])) {
     Add-Type -TypeDefinition @"
@@ -251,8 +406,14 @@ public static class ProducerTraceAllocatedBytes {
                 : @"\\?\" + full);
         uint high;
         uint low = GetCompressedFileSizeW(extended, out high);
-        if (low == UInt32.MaxValue && Marshal.GetLastWin32Error() != 0)
-            return -1;
+        if (low == UInt32.MaxValue && Marshal.GetLastWin32Error() != 0) {
+            // Retry without the extended prefix. This is still the same
+            // read-only allocation query, and handles paths rejected by a
+            // particular redirector or filesystem filter.
+            low = GetCompressedFileSizeW(full, out high);
+            if (low == UInt32.MaxValue && Marshal.GetLastWin32Error() != 0)
+                return -1;
+        }
         return ((long)high << 32) | low;
     }
 }
@@ -265,7 +426,15 @@ function Get-AllocatedBytesForFiles {
     [long]$total = 0
     foreach ($file in $Files) {
         $allocated = [ProducerTraceAllocatedBytes]::ForFile($file.FullName)
-        if ($allocated -lt 0) { return -1L }
+        if ($allocated -lt 0) {
+            # Logical length plus one cluster is a conservative upper bound
+            # when allocation metadata is temporarily unavailable.
+            $script:allocatedSizeQueryFailureCount++
+            if ($script:allocatedSizeQueryFailurePaths.Count -lt 32) {
+                $script:allocatedSizeQueryFailurePaths.Add($file.FullName)
+            }
+            $allocated = [long]$file.Length + 4096L
+        }
         $total += $allocated
     }
     return $total
@@ -300,6 +469,14 @@ else {
     if (-not $traceExe.StartsWith($projectPrefix, [StringComparison]::OrdinalIgnoreCase)) {
         throw "ExecutablePath must stay inside the project workspace: $traceExe"
     }
+}
+$allowHistoricalSourceMismatch = $false
+if (-not [string]::IsNullOrWhiteSpace($ExpectedExecutableSha256)) {
+    $actualExecutableSha256 = (Get-FileHash -LiteralPath $traceExe -Algorithm SHA256).Hash
+    if ($actualExecutableSha256 -ne $ExpectedExecutableSha256) {
+        throw "Historical executable hash mismatch: expected $ExpectedExecutableSha256, found $actualExecutableSha256."
+    }
+    $allowHistoricalSourceMismatch = $true
 }
 $generatedSource = Join-Path $projectRoot 'iso\local-analysis\xboxrecomp-generated-xpp-untraced-current\gen\recomp_0015.c'
 $generatedDiagnosticSources = @(
@@ -351,8 +528,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $saveRoot 'UserData') -PathType Cont
 if ((Get-Item -LiteralPath $traceExe).Length -lt 10MB) {
     throw "ProducerTrace executable is unexpectedly small: $traceExe"
 }
+
 foreach ($source in $generatedDiagnosticSources) {
-    if ((Get-Item -LiteralPath $traceExe).LastWriteTimeUtc -lt (Get-Item -LiteralPath $source).LastWriteTimeUtc) {
+    if (-not $allowHistoricalSourceMismatch -and
+            (Get-Item -LiteralPath $traceExe).LastWriteTimeUtc -lt (Get-Item -LiteralPath $source).LastWriteTimeUtc) {
         throw "ProducerTrace executable is older than an instrumented generated source ($source). Build it before launching."
     }
 }
@@ -361,6 +540,9 @@ foreach ($source in $diagnosticSupportSources) {
         throw "Required diagnostic support source is missing: $source"
     }
     if ($EnableDsoundWriteWatch -and
+            ($source -like '*steel-battalion-game\src\main.c' -or
+             $source -like '*steel-battalion-game\src\dsound_write_watch.c') -and
+            -not $allowHistoricalSourceMismatch -and
             (Get-Item -LiteralPath $traceExe).LastWriteTimeUtc -lt (Get-Item -LiteralPath $source).LastWriteTimeUtc) {
         throw "Write-watch executable is older than its diagnostic support source ($source). Build it before launching."
     }
@@ -371,6 +553,10 @@ foreach ($source in $diagnosticSupportSources) {
     if ($EnableAllWaitTrace -and $source -like '*xboxrecomp\src\kernel\kernel_bridge.c' -and
             (Get-Item -LiteralPath $traceExe).LastWriteTimeUtc -lt (Get-Item -LiteralPath $source).LastWriteTimeUtc) {
         throw "All-wait-trace executable is older than the kernel bridge ($source). Build it before launching."
+    }
+    if ($EnableInvalidWaitTrace -and $source -like '*xboxrecomp\src\kernel\kernel_bridge.c' -and
+            (Get-Item -LiteralPath $traceExe).LastWriteTimeUtc -lt (Get-Item -LiteralPath $source).LastWriteTimeUtc) {
+        throw "Invalid-wait-trace executable is older than the kernel bridge ($source). Build it before launching."
     }
     if ($EnableThreadObjectTrace -and $source -like '*xboxrecomp\src\kernel\kernel_bridge.c' -and
             (Get-Item -LiteralPath $traceExe).LastWriteTimeUtc -lt (Get-Item -LiteralPath $source).LastWriteTimeUtc) {
@@ -397,12 +583,25 @@ $waitTrace = Join-Path $runDirectory 'wait-trace.log'
 $fileOpenTargetLog = Join-Path $runDirectory 'file-open-target.log'
 $fileLifecycleLog = Join-Path $runDirectory 'file-lifecycle.log'
 $fileReadLog = Join-Path $runDirectory 'file-read.log'
+$memReserveLog = Join-Path $runDirectory 'mem-reserve.log'
 $fileCopyReadLog = Join-Path $runDirectory 'file-copy-read.log'
 $fileReadTargetLog = Join-Path $runDirectory 'file-read-target.log'
 $loadStateCallbackLog = Join-Path $runDirectory 'load-state-callback.log'
 $dsoundWriteWatchLog = Join-Path $runDirectory 'dsound-write-watch.log'
 $watchdogSnapshotLog = Join-Path $runDirectory 'watchdog-snapshot.log'
 $threadSuspendLog = Join-Path $runDirectory 'thread-suspend.log'
+$frameHistoryDirectory = Join-Path $runDirectory 'frame-history'
+$script:allocatedSizeQueryFailureCount = 0
+$script:allocatedSizeQueryFailurePaths = [System.Collections.Generic.List[string]]::new()
+$frameHistoryEntries = [System.Collections.Generic.List[object]]::new()
+$frameHistoryCaptureCount = 0
+$frameHistoryEvictedCount = 0
+$frameHistoryDroppedCount = 0
+$frameHistoryLastHash = $null
+$frameHistoryFinalPath = $null
+$frameHistoryFinalHash = $null
+$frameHistoryFinalDropped = $false
+$frameHistoryLastDropReason = $null
 $null = New-Item -ItemType File -Path $padLive
 
 $settings = [ordered]@{
@@ -420,6 +619,7 @@ $settings = [ordered]@{
     # Trace rows use a dedicated Win32 append log to avoid CRT stderr locking.
     RECOMP_FILE_READ_TRACE = '1'
     RECOMP_FILE_READ_LOG = $fileReadLog
+    RECOMP_MEM_RESERVE_LOG = $memReserveLog
     RECOMP_DISPATCH_GATE = '1'
     RECOMP_DSOUND_COMMIT_TRACE = '1'
     RECOMP_DSOUND_NULL_TRACE = '1'
@@ -434,12 +634,17 @@ $settings = [ordered]@{
     RECOMP_LOAD_REPEAT_TRACE = '1'
     RECOMP_IRQ_SAFE_POINTS = '1'
     RECOMP_KERNEL_LOG_BUDGET = '0'
+    RECOMP_CONTIG_ALLOC_TRACE = '0'
+    RECOMP_BINK_OBJECT_TRACE = '0'
+    RECOMP_BINK_WAIT_TRACE = '0'
+    RECOMP_BINK_IO_TRACE = '0'
     RECOMP_LOAD_PASS_TRACE = '1'
     RECOMP_PAD_LIVE = $padLive
     RECOMP_PB_EXEC = '1'
+    RECOMP_PB_REPORT_TRACE = '1'
     RECOMP_PB_REPORT_MS = '30000'
     RECOMP_RASTER_PERF_TRACE = '1'
-    RECOMP_RASTER_THREADS = '4'
+    RECOMP_RASTER_THREADS = $RasterThreads.ToString([Globalization.CultureInfo]::InvariantCulture)
     RECOMP_SAVE_DIR = $saveRoot
     RECOMP_SB_PRED_TRACE = '1'
     RECOMP_SB_ROSTER_TRACE = '1'
@@ -464,6 +669,31 @@ $settings = [ordered]@{
     RECOMP_WAIT_TRACE_LOG = $waitTrace
     RECOMP_WATCHDOG_SECS = [string]$(if ($WatchdogSnapshotSeconds -gt 0) { $WatchdogSnapshotSeconds } else { $WatchdogSeconds })
     RECOMP_XID_REPORT_TRACE = '1'
+}
+
+if ($EnableBinkObjectTrace) {
+    $settings.RECOMP_BINK_OBJECT_TRACE = '1'
+}
+
+if ($EnableBinkWaitTrace) {
+    # Generated AOT marks the exact BINK handle before the wait; the kernel
+    # bridge records only that wait and matching event operations, capped at 64.
+    $settings.RECOMP_BINK_OBJECT_TRACE = '1'
+    $settings.RECOMP_BINK_WAIT_TRACE = '1'
+}
+
+if ($EnableBinkIoTrace) {
+    $settings.RECOMP_BINK_IO_TRACE = '1'
+}
+
+if ($EnableBinkAbiTrace) {
+    $settings.RECOMP_SB_BINK_ABI_LOG = Join-Path $runDirectory 'bink-abi.log'
+}
+
+if ($EnableHeapReclaim) {
+    # Explicitly record and forward this allocator mode; otherwise remove a
+    # stale inherited value so runs cannot silently change heap behavior.
+    $settings.RECOMP_HEAP_RECLAIM = '1'
 }
 
 if ($WatchdogSnapshotSeconds -gt 0) {
@@ -567,14 +797,27 @@ if ($EnableDcf4ProducerTrace) {
     $settings.RECOMP_SB_DCF4_PRODUCER_TRACE = '1'
 }
 
+if ($EnablePilotRecordTrace) {
+    # The exact generated diagnostic candidate contains a bounded record-load
+    # and rejecting-branch probe. Keep the environment toggle explicit so the
+    # run manifest proves whether the markers were actually enabled.
+    $settings.RECOMP_PILOT_RECORD_TRACE = '1'
+}
+
 if ($EnableDcf4StackTrace) {
     # Preserve the first 64 raw guest stack words for DCF4 waits. These are
     # address candidates only, not a validated guest unwind.
     $settings.RECOMP_DCF4_STACK_TRACE = '1'
 }
 
-if ($EnableRingPollTrace) {
+if ($EnableRingPollTrace -and -not $EnableRingPollTraceImmediately) {
     $settings.RECOMP_SB_RING_POLL_TRACE_FILE = Join-Path $runDirectory 'ring-poll.enable'
+}
+if ($EnableRingPollTraceImmediately) {
+    # The existing generated-code probe checks this setting before entering
+    # its DCF4 wait loop, so it can capture the queue state that a late file
+    # marker cannot observe. The emitted rows retain the existing 256-row cap.
+    $settings.RECOMP_SB_RING_POLL_TRACE = '1'
 }
 
 if ($EnableDcf4GateTrace) {
@@ -604,9 +847,30 @@ if ($EnableGuestDeviceEntryTrace) {
     $settings.RECOMP_GUEST_DEVICE_ENTRY_TRACE = '1'
 }
 
+if ($EnableSbDevicePathTrace) {
+    # Trace the 0x451C5 branch and 0x45287 registration callsite; output cap is 128 rows.
+    $settings.RECOMP_SB_DEVICE_PATH_TRACE = '1'
+}
+
 if ($EnableMemoryReserveTrace) {
     # Only failed or >=4 MiB reserve requests are recorded; runtime cap is 32.
     $settings.RECOMP_MEM_RESERVE_TRACE = '1'
+}
+
+if ($EnableExtendedVma) {
+    # Enable the address-space tracker for kernel virtual reservations.
+    $settings.RECOMP_EXT_VMA = '1'
+}
+
+if ($EnableContiguousAllocTrace) {
+    # Exact Steel Battalion 4 KiB ordinal-166 request; runtime cap is 64 rows.
+    $settings.RECOMP_CONTIG_ALLOC_TRACE = '1'
+}
+
+if ($EnableContiguousDsPageTrace) {
+    # Trace only contiguous allocations overlapping the DirectSound page
+    # implicated by the raster write watch; runtime cap is 64 rows.
+    $settings.RECOMP_CONTIG_DS_PAGE_TRACE = '1'
 }
 
 if ($EnableAllFileReadTrace) {
@@ -634,6 +898,13 @@ if ($EnableDmaAckTrace) {
     # Bounded host-side DMA PUT/GET snapshots around pushbuffer scans.
     $settings.RECOMP_DMA_ACK_TRACE = '1'
     $settings.RECOMP_DMA_ACK_TRACE_LIMIT = [string]$DmaAckTraceLimit
+}
+
+$dmaWalkMode = if ($UseDmaOrderWalk) { 'dma' } else {
+    [Environment]::GetEnvironmentVariable('RECOMP_PB_WALK', 'Process')
+}
+if ($dmaWalkMode) {
+    $settings.RECOMP_PB_WALK = $dmaWalkMode
 }
 
 if ($EnableNv2aPushbufferTrace) {
@@ -751,6 +1022,8 @@ if ($EnableFileOpenTargetTrace) {
     # the shared CRT stderr stream and are capped at 2048 attempts.
     $settings.RECOMP_FILE_OPEN_TARGET_TRACE = '1'
     $settings.RECOMP_FILE_OPEN_TARGET_LOG = $fileOpenTargetLog
+    $settings.RECOMP_FILE_OPEN_TARGET_SKIP = [string]$FileOpenTargetSkipCount
+    $settings.RECOMP_FILE_OPEN_TARGET_LIMIT = [string]$FileOpenTargetLimit
 }
 
 if ($EnableFileCallerTrace) {
@@ -804,6 +1077,12 @@ if ($EnablePreloadAssetTrace) {
     $settings.RECOMP_PRELOAD_ASSET_TRACE = '1'
 }
 
+if ($EnableMode2ReadinessTrace) {
+    # Restrict producer records to resource 0x1E and consumer records to its
+    # readiness comparison; this avoids the broad per-asset preload trace.
+    $settings.RECOMP_MODE2_READINESS_TRACE = '1'
+}
+
 if ($EnableGuestCpuTrace) {
     # Emit only guest CPU turns held for at least 5 ms. This can identify a
     # scheduler handoff cycle without logging every guest kernel call.
@@ -839,6 +1118,23 @@ if ($EnableDsoundSurfaceTrace) {
     $settings.RECOMP_DSOUND_SURFACE_TRACE = '1'
 }
 
+if ($EnableSurfaceDmaTrace) {
+    # Record the NV097 color DMA handle/descriptor and surface offsets that
+    # determine the software rasterizer's destination, capped in the executor.
+    $settings.RECOMP_SURFACE_DMA_TRACE = '1'
+}
+
+if ($EnableSurfaceReserveTrace) {
+    # Record each distinct clip/pitch/format state and surface base so the
+    # alternating backbuffer offsets cannot consume the runtime cap.
+    $settings.RECOMP_SURFACE_RESERVE_TRACE = '1'
+}
+
+# Steel Battalion initially sets the 640x480 surface to a 2560-byte pitch,
+# then raises it to 4096. Reserve that observed 4096x480 backing span from the
+# first valid surface state so a kernel allocation cannot occupy its tail.
+$settings.RECOMP_SURFACE_RESERVE_MIN_BYTES = '0x001E0000'
+
 if ($EnableXbeSectionTrace) {
     # Bounded per-call XeLoadSection/XeUnloadSection records. This identifies
     # the selected XBE section and refcount without enabling broad kernel logs.
@@ -857,8 +1153,19 @@ if ($EnableAllWaitTrace) {
     $settings.RECOMP_WAIT_TRACE_ALL_LIMIT = [string]$WaitTraceAllLimit
 }
 
+if ($EnableInvalidWaitTrace) {
+    # Bounded failure-only records preserve the guest token, caller and returned
+    # status when NtWaitForSingleObjectEx cannot resolve its host handle.
+    $settings.RECOMP_INVALID_WAIT_TRACE = '1'
+}
+
 if ($EnableMmioTrace) {
     $settings.RECOMP_MMIO_TRACE = '1'
+}
+
+if ($EnableApuMmioTrace) {
+    # The existing APU trap trace records at most 400 decoded MMIO accesses.
+    $settings.RECOMP_APU_TRACE = '1'
 }
 
 if ($EnablePacketTimingTrace) {
@@ -866,6 +1173,30 @@ if ($EnablePacketTimingTrace) {
     # need to separate GPU backlog from loading or synchronization stalls.
     $settings.RECOMP_PB_PACKET_TRACE = '1'
     $settings.RECOMP_PB_TIMING = '1'
+}
+
+if ($EnableNv2aNotifyWake) {
+    $settings.RECOMP_NV2A_NOTIFY_WAKE = '1'
+}
+
+if ($EnableVulkanTexturedBatch) {
+    $settings.RECOMP_VULKAN_TEXTURED_BATCH = '1'
+}
+
+if ($EnableVulkanScene) {
+    $settings.RECOMP_VULKAN_SCENE = '1'
+}
+
+if ($EnableNv2aStageProfile) {
+    $settings.RECOMP_PB_STAGE_PROFILE = Join-Path $runDirectory 'begin-nv2a-stage-profile.flag'
+}
+
+if ($EnableNv2aMethodFrame) {
+    if (Test-Path Env:RECOMP_FRAME_TRACE_PITCH) {
+        throw 'A pitch filter suppresses the NV2A method trace.'
+    }
+    $settings.RECOMP_FRAME_TRACE = Join-Path $runDirectory 'capture-nv2a-method-frame.flag'
+    $settings.RECOMP_FRAME_TRACE_METHODS = '1'
 }
 
 if (-not [string]::IsNullOrWhiteSpace($GuestWatchAddress)) {
@@ -879,26 +1210,66 @@ if (-not [string]::IsNullOrWhiteSpace($GuestWatchAddress2)) {
     $settings.RECOMP_WATCH2 = $GuestWatchAddress2
 }
 
-$environmentNames = @($settings.Keys) + @('RECOMP_WAIT_TRACE_LOG', 'RECOMP_LOAD_PASS_TRACE', 'RECOMP_FILE_READ_TRACE', 'RECOMP_FILE_READ_TARGET_TRACE', 'RECOMP_FILE_READ_TARGET_PATHS', 'RECOMP_FILE_READ_TARGET_LOG', 'RECOMP_FILE_READ_TARGET_LIMIT', 'RECOMP_FILE_COPY_READ_TRACE', 'RECOMP_FILE_COPY_READ_LOG', 'RECOMP_FILE_COPY_READ_TARGET', 'RECOMP_LOAD_STATE_CALLBACK_LOG', 'RECOMP_LOAD_STACK_TRACE', 'RECOMP_GPU_DRAW_TRACE', 'RECOMP_CRASH_DUMP', 'RECOMP_GUEST_FRAME_TRACE', 'RECOMP_WATCHDOG_KEEP_RUNNING', 'RECOMP_WATCHDOG_LOG', 'RECOMP_WATCHDOG_NATIVE_PC', 'RECOMP_WATCHDOG_PGRAPH_SNAPSHOT', 'RECOMP_GUEST_CPU_SNAPSHOT', 'RECOMP_THREAD_SUSPEND_TRACE', 'RECOMP_THREAD_SUSPEND_LOG', 'RECOMP_MEM_RESERVE_TRACE', 'RECOMP_SB_RING_POLL_TRACE', 'RECOMP_SB_RING_POLL_TRACE_FILE') + $loadingFocusTraceNames + 'RECOMP_PGRAPH_ACK_TRACE' + 'RECOMP_PB_NOTIFY_TRACE' + 'RECOMP_WATCH2' + 'RECOMP_FILE_READ_TRACE_ALL' + 'RECOMP_FILE_CALLER_TRACE' + 'RECOMP_FILE_IO_DETAIL_TRACE' + 'RECOMP_FILE_COPY_TRACE' + 'RECOMP_THREAD_START_TRACE' + 'RECOMP_PRELOAD_WORKER_TRACE' + 'RECOMP_PRELOAD_ASSET_TRACE' + 'RECOMP_MMIO_TRACE' + 'RECOMP_PAD_SCRIPT' + 'RECOMP_XBE_SECTION_TRACE' + 'RECOMP_WAIT_TRACE_ALL_LIMIT' + 'RECOMP_SB_DCF4_PRODUCER_TRACE' + 'RECOMP_DCF4_STACK_TRACE' + 'RECOMP_SB_DCF4_GATE_TRACE' + 'RECOMP_DCF4_CALLBACK_TRACE' + 'RECOMP_DISPATCH_GATE_TRACE' + 'RECOMP_DISPATCH_GATE_TRACE_LIMIT' + 'RECOMP_DISPATCH_GATE_TRACE_MIN_MS' + 'RECOMP_NV2A_IRQ_TRACE' + 'RECOMP_NV2A_TIMER_TRACE' + 'RECOMP_DMA_ACK_TRACE' + 'RECOMP_DMA_ACK_TRACE_LIMIT' + 'RECOMP_NV2A_TRACE' + 'RECOMP_SYNC_TRACE' + 'RECOMP_PB_SEMAPHORE_TRACE' + 'RECOMP_PB_SEMAPHORE_TRACE_LIMIT' + 'RECOMP_DS_LIST_TRACE' + 'RECOMP_KEYBOARD' + 'RECOMP_KEY_TRACE' + 'RECOMP_FILE_TRACE' + @(
-    'RECOMP_FILE_FAIL_PATH_TRACE',
-    'RECOMP_GUEST_DEVICE_ENTRY_TRACE',
-    'RECOMP_FILE_OPEN_PATH_TRACE',
-    'RECOMP_FILE_OPEN_TARGET_TRACE',
-    'RECOMP_FILE_OPEN_TARGET_LOG',
-    'RECOMP_FILE_LIFECYCLE_LOG',
-    'RECOMP_FILE_READ_LOG',
-    'RECOMP_LOAD_PAIR_OUTPUT_TRACE',
-    'RECOMP_PRELOAD_TEX00_GATE_TRACE',
+$environmentNames = @($settings.Keys) + @(
+    'RECOMP_WAIT_TRACE_LOG', 'RECOMP_INVALID_WAIT_TRACE',
+    'RECOMP_LOAD_PASS_TRACE', 'RECOMP_FILE_READ_TRACE',
+    'RECOMP_FILE_READ_TARGET_TRACE', 'RECOMP_FILE_READ_TARGET_PATHS',
+    'RECOMP_FILE_READ_TARGET_LOG', 'RECOMP_FILE_READ_TARGET_LIMIT',
+    'RECOMP_FILE_COPY_READ_TRACE', 'RECOMP_FILE_COPY_READ_LOG',
+    'RECOMP_FILE_COPY_READ_TARGET', 'RECOMP_LOAD_STATE_CALLBACK_LOG',
+    'RECOMP_LOAD_STACK_TRACE', 'RECOMP_GPU_DRAW_TRACE', 'RECOMP_CRASH_DUMP',
+    'RECOMP_GUEST_FRAME_TRACE', 'RECOMP_WATCHDOG_KEEP_RUNNING',
+    'RECOMP_WATCHDOG_LOG', 'RECOMP_WATCHDOG_NATIVE_PC',
+    'RECOMP_WATCHDOG_PGRAPH_SNAPSHOT', 'RECOMP_GUEST_CPU_SNAPSHOT',
+    'RECOMP_THREAD_SUSPEND_TRACE', 'RECOMP_THREAD_SUSPEND_LOG',
+    'RECOMP_MEM_RESERVE_TRACE', 'RECOMP_SB_RING_POLL_TRACE',
+    'RECOMP_SB_RING_POLL_TRACE_FILE', 'RECOMP_SB_BINK_ABI_LOG',
+    'RECOMP_PB_STAGE_PROFILE', 'RECOMP_NV2A_NOTIFY_WAKE', 'RECOMP_VULKAN_TEXTURED_BATCH',
+    'RECOMP_VULKAN_SCENE'
+) + $loadingFocusTraceNames + @(
+    'RECOMP_PGRAPH_ACK_TRACE', 'RECOMP_PB_NOTIFY_TRACE', 'RECOMP_WATCH2',
+    'RECOMP_FILE_READ_TRACE_ALL', 'RECOMP_FILE_CALLER_TRACE',
+    'RECOMP_FILE_IO_DETAIL_TRACE', 'RECOMP_FILE_COPY_TRACE',
+    'RECOMP_THREAD_START_TRACE', 'RECOMP_PRELOAD_WORKER_TRACE',
+    'RECOMP_PRELOAD_ASSET_TRACE', 'RECOMP_MMIO_TRACE', 'RECOMP_APU_TRACE', 'RECOMP_PAD_SCRIPT',
+    'RECOMP_XBE_SECTION_TRACE', 'RECOMP_SURFACE_RESERVE_TRACE',
+    'RECOMP_WAIT_TRACE_ALL_LIMIT',
+    'RECOMP_SB_DCF4_PRODUCER_TRACE', 'RECOMP_DCF4_STACK_TRACE',
+    'RECOMP_SB_DCF4_GATE_TRACE', 'RECOMP_DCF4_CALLBACK_TRACE',
+    'RECOMP_DISPATCH_GATE_TRACE', 'RECOMP_DISPATCH_GATE_TRACE_LIMIT',
+    'RECOMP_DISPATCH_GATE_TRACE_MIN_MS', 'RECOMP_NV2A_IRQ_TRACE',
+    'RECOMP_NV2A_TIMER_TRACE', 'RECOMP_DMA_ACK_TRACE',
+    'RECOMP_DMA_ACK_TRACE_LIMIT', 'RECOMP_NV2A_TRACE', 'RECOMP_SYNC_TRACE',
+    'RECOMP_PB_SEMAPHORE_TRACE', 'RECOMP_PB_SEMAPHORE_TRACE_LIMIT',
+    'RECOMP_DS_LIST_TRACE', 'RECOMP_KEYBOARD', 'RECOMP_KEY_TRACE',
+    'RECOMP_FILE_TRACE'
+) + @(
+    'RECOMP_HEAP_RECLAIM', 'RECOMP_FILE_FAIL_PATH_TRACE',
+    'RECOMP_MODE2_READINESS_TRACE', 'RECOMP_GUEST_DEVICE_ENTRY_TRACE',
+    'RECOMP_SB_DEVICE_PATH_TRACE', 'RECOMP_FILE_OPEN_PATH_TRACE',
+    'RECOMP_FILE_OPEN_TARGET_TRACE', 'RECOMP_FILE_OPEN_TARGET_LOG',
+    'RECOMP_FILE_OPEN_TARGET_SKIP', 'RECOMP_FILE_OPEN_TARGET_LIMIT',
+    'RECOMP_FILE_LIFECYCLE_LOG', 'RECOMP_FILE_READ_LOG',
+    'RECOMP_LOAD_PAIR_OUTPUT_TRACE', 'RECOMP_PRELOAD_TEX00_GATE_TRACE',
     'RECOMP_PRELOAD_WORKER_SCHEDULE_TRACE',
-    'RECOMP_PRELOAD_MODE_REQUEST_TRACE',
-    'RECOMP_LOAD_SCHED_GATE_TRACE'
+    'RECOMP_PRELOAD_MODE_REQUEST_TRACE', 'RECOMP_LOAD_SCHED_GATE_TRACE'
 )
 $previousEnvironment = @{}
+$cleanEnvironmentRestore = @{}
 foreach ($name in $environmentNames) {
     $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 
 try {
+    if (-not $EnableNv2aNotifyWake) {
+        Remove-Item Env:RECOMP_NV2A_NOTIFY_WAKE -ErrorAction SilentlyContinue
+    }
+    if (-not $EnableVulkanTexturedBatch) {
+        Remove-Item Env:RECOMP_VULKAN_TEXTURED_BATCH -ErrorAction SilentlyContinue
+    }
+    if (-not $EnableVulkanScene) {
+        Remove-Item Env:RECOMP_VULKAN_SCENE -ErrorAction SilentlyContinue
+    }
     foreach ($name in $settings.Keys) {
         Set-Item -Path ("Env:{0}" -f $name) -Value $settings[$name]
     }
@@ -931,7 +1302,9 @@ try {
         Remove-Item Env:RECOMP_FILE_OPEN_PATH_TRACE -ErrorAction SilentlyContinue
     }
     Remove-Item Env:RECOMP_PAD_SCRIPT -ErrorAction SilentlyContinue
-    Remove-Item Env:RECOMP_SB_RING_POLL_TRACE -ErrorAction SilentlyContinue
+    if (-not $EnableRingPollTraceImmediately) {
+        Remove-Item Env:RECOMP_SB_RING_POLL_TRACE -ErrorAction SilentlyContinue
+    }
     if (-not $EnableRingPollTrace) {
         Remove-Item Env:RECOMP_SB_RING_POLL_TRACE_FILE -ErrorAction SilentlyContinue
     }
@@ -982,6 +1355,21 @@ try {
     if (-not $EnableThreadStartTrace) {
         Remove-Item Env:RECOMP_THREAD_START_TRACE -ErrorAction SilentlyContinue
     }
+    if (-not $EnableBinkObjectTrace -and -not $EnableBinkWaitTrace) {
+        Remove-Item Env:RECOMP_BINK_OBJECT_TRACE -ErrorAction SilentlyContinue
+    }
+    if (-not $EnableBinkWaitTrace) {
+        Remove-Item Env:RECOMP_BINK_WAIT_TRACE -ErrorAction SilentlyContinue
+    }
+    if (-not $EnableBinkIoTrace) {
+        Remove-Item Env:RECOMP_BINK_IO_TRACE -ErrorAction SilentlyContinue
+    }
+    if (-not $EnableBinkAbiTrace) {
+        Remove-Item Env:RECOMP_SB_BINK_ABI_LOG -ErrorAction SilentlyContinue
+    }
+    if (-not $EnableHeapReclaim) {
+        Remove-Item Env:RECOMP_HEAP_RECLAIM -ErrorAction SilentlyContinue
+    }
     if (-not $EnableThreadSuspendTrace) {
         Remove-Item Env:RECOMP_THREAD_SUSPEND_TRACE -ErrorAction SilentlyContinue
         Remove-Item Env:RECOMP_THREAD_SUSPEND_LOG -ErrorAction SilentlyContinue
@@ -992,14 +1380,23 @@ try {
     if (-not $EnablePreloadAssetTrace) {
         Remove-Item Env:RECOMP_PRELOAD_ASSET_TRACE -ErrorAction SilentlyContinue
     }
+    if (-not $EnableMode2ReadinessTrace) {
+        Remove-Item Env:RECOMP_MODE2_READINESS_TRACE -ErrorAction SilentlyContinue
+    }
     if (-not $EnableMmioTrace) {
         Remove-Item Env:RECOMP_MMIO_TRACE -ErrorAction SilentlyContinue
+    }
+    if (-not $EnableApuMmioTrace) {
+        Remove-Item Env:RECOMP_APU_TRACE -ErrorAction SilentlyContinue
     }
     if (-not $EnableXbeSectionTrace) {
         Remove-Item Env:RECOMP_XBE_SECTION_TRACE -ErrorAction SilentlyContinue
     }
     if (-not $EnableAllWaitTrace) {
         Remove-Item Env:RECOMP_WAIT_TRACE_ALL_LIMIT -ErrorAction SilentlyContinue
+    }
+    if (-not $EnableInvalidWaitTrace) {
+        Remove-Item Env:RECOMP_INVALID_WAIT_TRACE -ErrorAction SilentlyContinue
     }
     if (-not $EnableDcf4ProducerTrace) {
         Remove-Item Env:RECOMP_SB_DCF4_PRODUCER_TRACE -ErrorAction SilentlyContinue
@@ -1026,6 +1423,8 @@ try {
     }
     if (-not $EnableFileOpenTargetTrace) {
         Remove-Item Env:RECOMP_FILE_OPEN_TARGET_LOG -ErrorAction SilentlyContinue
+        Remove-Item Env:RECOMP_FILE_OPEN_TARGET_SKIP -ErrorAction SilentlyContinue
+        Remove-Item Env:RECOMP_FILE_OPEN_TARGET_LIMIT -ErrorAction SilentlyContinue
     }
     if (-not $EnableNv2aTimerTrace) {
         Remove-Item Env:RECOMP_NV2A_TIMER_TRACE -ErrorAction SilentlyContinue
@@ -1061,6 +1460,35 @@ try {
         }
     }
     $environmentSnapshot += "EXECUTABLE_PATH=$traceExe"
+    if ($ExpectedRuntimeProfile) {
+        $reference = (Resolve-Path -LiteralPath $ExpectedRuntimeProfile).Path
+        $expectedProfile = Get-ProducerRuntimeProfile ([IO.File]::ReadAllLines($reference)) (Split-Path -Parent $reference)
+        $actualProfile = Get-ProducerRuntimeProfile $environmentSnapshot $runDirectory
+        if ($EnableNv2aNotifyWake -and -not $expectedProfile.ContainsKey('RECOMP_NV2A_NOTIFY_WAKE')) {
+            if ($expectedProfile.Count -eq 0) { throw 'Reference runtime profile is empty.' }
+            $expectedProfile.Add('RECOMP_NV2A_NOTIFY_WAKE', '1')
+        }
+        if ($EnableVulkanTexturedBatch -and -not $expectedProfile.ContainsKey('RECOMP_VULKAN_TEXTURED_BATCH')) {
+            if ($expectedProfile.Count -eq 0) { throw 'Reference runtime profile is empty.' }
+            $expectedProfile.Add('RECOMP_VULKAN_TEXTURED_BATCH', '1')
+        }
+        if ($EnableVulkanScene -and -not $expectedProfile.ContainsKey('RECOMP_VULKAN_SCENE')) {
+            if ($expectedProfile.Count -eq 0) { throw 'Reference runtime profile is empty.' }
+            $expectedProfile.Add('RECOMP_VULKAN_SCENE', '1')
+        }
+        if ($EnableNv2aMethodFrame -and $expectedProfile.Count -gt 0) {
+            if (-not $expectedProfile.ContainsKey('RECOMP_FRAME_TRACE')) {
+                $expectedProfile.Add('RECOMP_FRAME_TRACE', '<run>\capture-nv2a-method-frame.flag')
+            }
+            if (-not $expectedProfile.ContainsKey('RECOMP_FRAME_TRACE_METHODS')) {
+                $expectedProfile.Add('RECOMP_FRAME_TRACE_METHODS', '1')
+            }
+        }
+        Assert-ProducerRuntimeProfile $expectedProfile $actualProfile
+    }
+    if ($allowHistoricalSourceMismatch) {
+        $environmentSnapshot += "HISTORICAL_EXECUTABLE_SOURCE_FRESHNESS=explicit executable SHA-256 verified ($actualExecutableSha256); retained runtime bundle may predate the current diagnostic source snapshot"
+    }
     if ($DisableWaitTraceLog) {
         $environmentSnapshot += 'RECOMP_WAIT_TRACE_LOG=<disabled; no unmatched DCF4 wait reproduced>'
     }
@@ -1076,6 +1504,7 @@ try {
     $environmentSnapshot += "AUTO_PLATEAU_STOP=$PlateauSeconds seconds; requires unchanged mode-2 loader signature and framebuffer signature excluding the loading-indicator band"
     $environmentSnapshot += "AUTO_NV2A_PROGRESS_STOP=$Nv2aProgressPlateauSeconds seconds; requires NV2A IRQ signature rows; timer-boundary trace alone does not emit progress signatures"
     $environmentSnapshot += "FRAMEBUFFER_DUMP_INTERVAL=$FramebufferDumpInterval frames"
+    $environmentSnapshot += "FRAMEBUFFER_HISTORY_COUNT=$FramebufferHistoryCount; keeps distinct screens plus a final failure frame; 16 MiB reserved inside the per-run budget for failure evidence"
     $environmentSnapshot += 'RECOMP_PAD_SCRIPT=<unset; screen-gated live input only>'
     if (-not $EnableFileCallerTrace) {
         $environmentSnapshot += 'RECOMP_FILE_CALLER_TRACE=<unset; opt-in>'
@@ -1102,8 +1531,27 @@ try {
     if (-not $EnableGpuDrawTrace) {
         $environmentSnapshot += 'RECOMP_GPU_DRAW_TRACE=<unset; periodic per-200-draw stderr output disabled>'
     }
+    if ($EnableSurfaceDmaTrace) {
+        $environmentSnapshot += 'RECOMP_SURFACE_DMA_TRACE=1; color-context and surface-offset records capped at 128'
+    }
+    if ($EnableSurfaceReserveTrace) {
+        $environmentSnapshot += 'RECOMP_SURFACE_RESERVE_TRACE=1; distinct geometry/base records capped at 128'
+    }
     if (-not $EnableThreadStartTrace) {
         $environmentSnapshot += 'RECOMP_THREAD_START_TRACE=<unset; opt-in>'
+    }
+    if ($EnableBinkWaitTrace) {
+        $environmentSnapshot += 'RECOMP_BINK_WAIT_TRACE=1; exact generated BINK object handle and matching wait/event operations, capped at 64 rows'
+    } else {
+        $environmentSnapshot += 'RECOMP_BINK_WAIT_TRACE=<unset; opt-in bounded BINK handle wait trace>'
+    }
+    if ($EnableBinkIoTrace) {
+        $environmentSnapshot += 'RECOMP_BINK_IO_TRACE=1; null-buffer BINK read owner/result and guest short-read branch, capped at 32 rows'
+    } else {
+        $environmentSnapshot += 'RECOMP_BINK_IO_TRACE=<unset; opt-in BINK read call-state trace>'
+    }
+    if ($EnableBinkAbiTrace) {
+        $environmentSnapshot += 'BINK conversion ABI trace is capped at 192 records plus a cap marker.'
     }
     if (-not $EnableThreadSuspendTrace) {
         $environmentSnapshot += 'RECOMP_THREAD_SUSPEND_TRACE=<unset; opt-in>'
@@ -1115,6 +1563,14 @@ try {
     }
     if (-not $EnablePreloadAssetTrace) {
         $environmentSnapshot += 'RECOMP_PRELOAD_ASSET_TRACE=<unset; opt-in per-entry preload decisions>'
+    }
+    if ($EnableMode2ReadinessTrace) {
+        $environmentSnapshot += 'RECOMP_MODE2_READINESS_TRACE=1; resource 0x1E producer/consumer records capped at 32/64'
+    } else {
+        $environmentSnapshot += 'RECOMP_MODE2_READINESS_TRACE=<unset; opt-in bounded resource 0x1E producer/consumer trace>'
+    }
+    if ($CaptureMode2WorkerContext) {
+        $environmentSnapshot += 'MODE2_WORKER_CONTEXT=enabled; two bounded ucrtbase context samples 6 seconds apart, at most 256 bytes at RCX'
     }
     if ($EnableDsoundWriteWatch) {
         $environmentSnapshot += "RECOMP_DSOUND_WRITE_WATCH=1; log=$dsoundWriteWatchLog"
@@ -1128,6 +1584,11 @@ try {
     if (-not $EnableMmioTrace) {
         $environmentSnapshot += 'RECOMP_MMIO_TRACE=<unset; opt-in>'
     }
+    if (-not $EnableApuMmioTrace) {
+        $environmentSnapshot += 'RECOMP_APU_TRACE=<unset; opt-in; decoded APU MMIO accesses are capped at 400>'
+    } else {
+        $environmentSnapshot += 'RECOMP_APU_TRACE=1; decoded APU MMIO accesses capped at 400'
+    }
     if (-not $EnableXbeSectionTrace) {
         $environmentSnapshot += 'RECOMP_XBE_SECTION_TRACE=<unset; opt-in>'
     }
@@ -1137,13 +1598,25 @@ try {
     if (-not $EnableAllWaitTrace) {
         $environmentSnapshot += 'RECOMP_WAIT_TRACE_ALL_LIMIT=<unset; ordinary waits retain 64-record cap>'
     }
+    if ($EnableInvalidWaitTrace) {
+        $environmentSnapshot += 'RECOMP_INVALID_WAIT_TRACE=1; unresolved NtWaitForSingleObjectEx records are sampled to 272 entry/return pairs max'
+    } else {
+        $environmentSnapshot += 'RECOMP_INVALID_WAIT_TRACE=<unset; unresolved single-object waits are not traced>'
+    }
     if (-not $EnableDcf4ProducerTrace) {
         $environmentSnapshot += 'RECOMP_SB_DCF4_PRODUCER_TRACE=<unset; only enable for a reproduced DCF4 wait>'
+    }
+    if ($EnablePilotRecordTrace) {
+        $environmentSnapshot += 'RECOMP_PILOT_RECORD_TRACE=1; generated candidate caps record-load and rejecting-branch rows at 32 each'
+    } else {
+        $environmentSnapshot += 'RECOMP_PILOT_RECORD_TRACE=<unset; opt-in>'
     }
     if ($EnableDcf4StackTrace) {
         $environmentSnapshot += 'RECOMP_DCF4_STACK_TRACE=1; first 64 raw guest stack windows only (not an unwind)'
     }
-    if ($EnableRingPollTrace) {
+    if ($EnableRingPollTraceImmediately) {
+        $environmentSnapshot += 'RECOMP_SB_RING_POLL_TRACE=1; enabled from process start; output capped at 256, first 8 plus every 16777216th hit'
+    } elseif ($EnableRingPollTrace) {
         $environmentSnapshot += "RECOMP_SB_RING_POLL_TRACE_FILE=$($settings.RECOMP_SB_RING_POLL_TRACE_FILE); create ring-poll.enable only after the loading screen turns black; records capped at 256, first 8 plus every 16777216th hit"
     } else {
         $environmentSnapshot += 'RECOMP_SB_RING_POLL_TRACE_FILE=<unset; opt-in bounded queue-cursor polling trace>'
@@ -1158,15 +1631,28 @@ try {
     } else {
         $environmentSnapshot += 'RECOMP_GUEST_DEVICE_ENTRY_TRACE=1; selector 0x3FFF only; sampled state changes; cap=256'
     }
+    if (-not $EnableSbDevicePathTrace) {
+        $environmentSnapshot += 'RECOMP_SB_DEVICE_PATH_TRACE=<unset; 0x3FFF setup-path trace disabled>'
+    } else {
+        $environmentSnapshot += 'RECOMP_SB_DEVICE_PATH_TRACE=1; 0x451C5 branch and 0x45287 callsite; cap=128'
+    }
     if (-not $EnableMemoryReserveTrace) {
         $environmentSnapshot += 'RECOMP_MEM_RESERVE_TRACE=<unset; large/failed reserve trace disabled>'
     } else {
-        $environmentSnapshot += 'RECOMP_MEM_RESERVE_TRACE=1; failed or >=4 MiB requests only; cap=32'
+        $environmentSnapshot += "RECOMP_MEM_RESERVE_TRACE=1; failed or >=4 MiB requests only; cap=32; dedicated log=$memReserveLog"
+    }
+    if (-not $EnableContiguousAllocTrace) {
+        $environmentSnapshot += 'RECOMP_CONTIG_ALLOC_TRACE=0; Steel Battalion 4 KiB ordinal-166 trace disabled'
+    } else {
+        $environmentSnapshot += 'RECOMP_CONTIG_ALLOC_TRACE=1; caller=0x0020F21D; size=0x1000; high=0x00FFFFFF; cap=64'
+    }
+    if ($EnableContiguousDsPageTrace) {
+        $environmentSnapshot += 'RECOMP_CONTIG_DS_PAGE_TRACE=1; range=0x8038C000-0x8038D000; overlapping allocations only; cap=64'
     }
     if (-not $EnableDcf4GateTrace) {
         $environmentSnapshot += 'RECOMP_SB_DCF4_GATE_TRACE=<unset; bounded callback-gate trace disabled>'
     } else {
-        $environmentSnapshot += 'RECOMP_SB_DCF4_GATE_TRACE=1; maximum 2,048 DCF4-GATE rows plus one cap marker'
+        $environmentSnapshot += 'RECOMP_SB_DCF4_GATE_TRACE=1; first four, every 64th, and state-change rows; cap=16,384 plus one cap marker'
     }
     if (-not $EnableDcf4CallbackTrace) {
         $environmentSnapshot += 'RECOMP_DCF4_CALLBACK_TRACE=<unset; callback detail is opt-in to avoid high-volume logging>'
@@ -1211,11 +1697,24 @@ try {
     if (-not $EnableFileOpenPathTrace) {
         $environmentSnapshot += 'RECOMP_FILE_OPEN_PATH_TRACE=<unset; bounded successful paths are opt-in>'
     }
+    if (-not $EnableFileOpenTargetTrace) {
+        $environmentSnapshot += 'RECOMP_FILE_OPEN_TARGET_TRACE=<unset; bounded loader paired-open trace disabled>'
+    } else {
+        $environmentSnapshot += "RECOMP_FILE_OPEN_TARGET_TRACE=1; skip=$FileOpenTargetSkipCount target open attempts; cap=$FileOpenTargetLimit emitted attempts"
+    }
     if ($useAsyncTraceRelay) {
         $environmentSnapshot += "TRACE_OUTPUT_MODE=bounded asynchronous relay; queue capacity $AsyncTraceQueueCapacity lines; overflow drops recorded"
     }
     else {
         $environmentSnapshot += 'TRACE_OUTPUT_MODE=direct redirected files'
+    }
+    if ($CleanEnvironment) {
+        $environmentSnapshot = @(
+            'CLEAN_ENVIRONMENT=1; the child receives no RECOMP_* or QUASAR_* variables; the profile below was NOT applied'
+        ) + $environmentSnapshot
+    }
+    if ($runtimeCommandLine) {
+        $environmentSnapshot = @("RUNTIME_ARGUMENTS=$runtimeCommandLine") + $environmentSnapshot
     }
     $environmentSnapshot | Set-Content -LiteralPath (Join-Path $runDirectory 'environment.txt') -Encoding UTF8
 
@@ -1247,6 +1746,8 @@ try {
         SaveDirectory = $saveRoot
         TraceOutputMode = if ($useAsyncTraceRelay) { 'bounded-asynchronous-relay' } else { 'direct-files' }
         AsyncTraceQueueCapacity = if ($useAsyncTraceRelay) { $AsyncTraceQueueCapacity } else { $null }
+        RuntimeArguments = $runtimeArguments
+        CleanEnvironment = [bool]$CleanEnvironment
         Files = $provenanceFiles
     }
     $runManifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $runDirectory 'run-manifest.json') -Encoding UTF8
@@ -1261,15 +1762,36 @@ try {
             $traceExe, $projectRoot, $stdoutLog, $stderrLog, $AsyncTraceQueueCapacity)
     }
     else {
-        $process = Start-Process -FilePath $traceExe `
-            -WorkingDirectory $projectRoot `
-            -RedirectStandardOutput $stdoutLog `
-            -RedirectStandardError $stderrLog `
-            -PassThru `
-            -WindowStyle Normal
+        if ($CleanEnvironment) {
+            # Mirror the launcher: no RECOMP_* / QUASAR_* reach the child.
+            foreach ($entry in @(Get-ChildItem Env: | Where-Object {
+                    $_.Name -like 'RECOMP_*' -or $_.Name -like 'QUASAR_*' })) {
+                if (-not $previousEnvironment.ContainsKey($entry.Name)) {
+                    $cleanEnvironmentRestore[$entry.Name] = $entry.Value
+                }
+                Remove-Item -Path ("Env:{0}" -f $entry.Name) -ErrorAction SilentlyContinue
+            }
+        }
+        $startOptions = @{
+            FilePath = $traceExe
+            WorkingDirectory = $projectRoot
+            RedirectStandardOutput = $stdoutLog
+            RedirectStandardError = $stderrLog
+            PassThru = $true
+            WindowStyle = 'Normal'
+        }
+        if ($runtimeCommandLine) {
+            # One pre-quoted string: Start-Process would otherwise join an
+            # array with bare spaces and split paths that contain spaces.
+            $startOptions.ArgumentList = $runtimeCommandLine
+        }
+        $process = Start-Process @startOptions
     }
 }
 finally {
+    foreach ($name in @($cleanEnvironmentRestore.Keys)) {
+        Set-Item -Path ("Env:{0}" -f $name) -Value $cleanEnvironmentRestore[$name]
+    }
     foreach ($name in $environmentNames) {
         $oldValue = $previousEnvironment[$name]
         if ($null -eq $oldValue) {
@@ -1315,6 +1837,92 @@ function Get-PlateauFramebufferHash {
     finally {
         $sha.Dispose()
         $stream.Dispose()
+    }
+}
+
+function Save-FramebufferHistorySample {
+    param([switch]$Final)
+
+    if ($FramebufferHistoryCount -le 0 -or
+        -not (Test-Path -LiteralPath $framePath -PathType Leaf)) { return $null }
+
+    try {
+        $before = Get-Item -LiteralPath $framePath -ErrorAction Stop
+        if ($before.Length -lt 54) { throw 'framebuffer file is incomplete' }
+        Start-Sleep -Milliseconds 50
+        $stable = Get-Item -LiteralPath $framePath -ErrorAction Stop
+        if ($before.Length -ne $stable.Length -or
+            $before.LastWriteTimeUtc -ne $stable.LastWriteTimeUtc) {
+            $script:frameHistoryDroppedCount++
+            $script:frameHistoryLastDropReason = 'frame changed while sampling'
+            return $null
+        }
+
+        $sourceHash = (Get-FileHash -LiteralPath $framePath -Algorithm SHA256 -ErrorAction Stop).Hash
+        if ($Final) {
+            if ($frameHistoryEntries.Count -gt 0 -and
+                $frameHistoryEntries[$frameHistoryEntries.Count - 1].SHA256 -eq $sourceHash) {
+                $script:frameHistoryFinalPath = $frameHistoryEntries[$frameHistoryEntries.Count - 1].Path
+                $script:frameHistoryFinalHash = $sourceHash
+                return $script:frameHistoryFinalPath
+            }
+            $destination = Join-Path $runDirectory 'failure-frame.bmp'
+        }
+        else {
+            if ($sourceHash -eq $frameHistoryLastHash) { return $null }
+            $destination = Join-Path $frameHistoryDirectory (
+                'capture-{0:D4}.bmp' -f ($frameHistoryCaptureCount + 1))
+        }
+
+        $currentLogicalBytes = [long]((Get-ChildItem -LiteralPath $runDirectory -File -Force -Recurse |
+            Measure-Object -Property Length -Sum).Sum)
+        $reserveBytes = if ($Final) { 0L } else { $failureEvidenceReserveBytes }
+        if ($currentLogicalBytes + $stable.Length + $reserveBytes -gt $runStorageBudgetBytes) {
+            $script:frameHistoryDroppedCount++
+            $script:frameHistoryLastDropReason = 'per-run storage budget reserve'
+            if ($Final) { $script:frameHistoryFinalDropped = $true }
+            return $null
+        }
+
+        if (-not $Final -and -not (Test-Path -LiteralPath $frameHistoryDirectory)) {
+            $null = New-Item -ItemType Directory -Path $frameHistoryDirectory
+        }
+        $temporary = $destination + '.partial'
+        Copy-Item -LiteralPath $framePath -Destination $temporary -Force -ErrorAction Stop
+        $copyHash = (Get-FileHash -LiteralPath $temporary -Algorithm SHA256 -ErrorAction Stop).Hash
+        if ($copyHash -ne $sourceHash) {
+            Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+            throw 'framebuffer copy hash did not match its source'
+        }
+        Move-Item -LiteralPath $temporary -Destination $destination -Force -ErrorAction Stop
+
+        if ($Final) {
+            $script:frameHistoryFinalPath = $destination
+            $script:frameHistoryFinalHash = $sourceHash
+            return $destination
+        }
+
+        $script:frameHistoryCaptureCount++
+        $script:frameHistoryLastHash = $sourceHash
+        $frameHistoryEntries.Add([pscustomobject]@{
+            Path = $destination
+            SHA256 = $sourceHash
+            Bytes = $stable.Length
+            LastWriteTimeUtc = $stable.LastWriteTimeUtc.ToString('o')
+        })
+        while ($frameHistoryEntries.Count -gt $FramebufferHistoryCount) {
+            $oldest = $frameHistoryEntries[0]
+            Remove-Item -LiteralPath $oldest.Path -Force -ErrorAction SilentlyContinue
+            $frameHistoryEntries.RemoveAt(0)
+            $script:frameHistoryEvictedCount++
+        }
+        return $destination
+    }
+    catch {
+        $script:frameHistoryDroppedCount++
+        $script:frameHistoryLastDropReason = $_.Exception.Message
+        if ($Final) { $script:frameHistoryFinalDropped = $true }
+        return $null
     }
 }
 
@@ -1373,6 +1981,8 @@ $nv2aProgressSignatureAtStop = $null
 $lastDcf4WaitSignature = $null
 $dcf4WaitStableSince = $null
 $runStorageBudgetBytes = [long]$RunStorageBudgetMiB * 1MB
+$failureEvidenceReserveBytes = 16MB
+$finalFrameReserveBytes = 1MB
 $storageBudgetTriggered = $false
 $storageBytesAtStop = 0L
 $storageAllocatedBytesAtStop = -1L
@@ -1402,8 +2012,9 @@ while (-not $process.WaitForExit(10000)) {
         catch { Write-Warning "Could not measure current run storage: $($_.Exception.Message)" }
         try { $storageAllocatedBytes = Get-RunDirectoryAllocatedBytes -Path $runDirectory }
         catch { Write-Warning "Could not measure allocated run storage: $($_.Exception.Message)" }
-        if ($storageBytes -ge $runStorageBudgetBytes -or
-            $storageAllocatedBytes -ge $runStorageBudgetBytes) {
+        $storageStopThresholdBytes = [Math]::Max(0L, $runStorageBudgetBytes - $failureEvidenceReserveBytes)
+        if ($storageBytes -ge $storageStopThresholdBytes -or
+            $storageAllocatedBytes -ge $storageStopThresholdBytes) {
             $liveProcess = Get-Process -Id $process.Id -ErrorAction SilentlyContinue
             $livePath = if ($liveProcess) { $liveProcess.Path } else { $null }
             if ($liveProcess -and $livePath -and [string]::Equals(
@@ -1426,13 +2037,13 @@ while (-not $process.WaitForExit(10000)) {
                 }
                 catch { $dumpStatus = "capture failed: $($_.Exception.Message)" }
                 @(
-                    "Stopped diagnostic PID $($process.Id) at $([DateTime]::UtcNow.ToString('o')) after reaching the $RunStorageBudgetMiB MiB per-run evidence budget.",
+                    "Stopped diagnostic PID $($process.Id) at $([DateTime]::UtcNow.ToString('o')) at the $RunStorageBudgetMiB MiB per-run evidence budget, reserving 16 MiB for failure evidence including the final frame.",
                     "Measured logical evidence bytes: $storageBytes",
                     "Measured allocated evidence bytes: $storageAllocatedBytes",
                     "Verified executable: $livePath",
                     "External thread snapshot: $dumpStatus$(if ($dumpStatus -eq 'captured') { ' (' + $budgetDumpPath + ')' })"
                 ) | Set-Content -LiteralPath (Join-Path $runDirectory 'storage-budget-stop.txt') -Encoding UTF8
-                Write-Warning "Per-run storage budget reached; stopping only verified diagnostic PID $($process.Id)."
+                Write-Warning "Per-run storage budget reserve reached; stopping only verified diagnostic PID $($process.Id)."
                 $process.Kill()
                 $process.WaitForExit()
                 break
@@ -1440,6 +2051,11 @@ while (-not $process.WaitForExit(10000)) {
             Write-Warning 'Run storage budget reached, but the live executable path did not verify as this run. Leaving the process untouched.'
         }
     }
+
+    # Preserve a bounded sequence of distinct screens before the runtime
+    # overwrites frame.bmp again. This records transitions and failure context
+    # without keeping an unbounded screenshot stream.
+    $null = Save-FramebufferHistorySample
 
     # A fatal guest exception can terminate a worker while the host process and
     # NV2A timer threads keep running. Detect the runtime's crash records and
@@ -1555,6 +2171,20 @@ while (-not $process.WaitForExit(10000)) {
                                 [StringComparison]::OrdinalIgnoreCase)) {
                         $plateauWatchdogTriggered = $true
                         $plateauSignatureAtStop = $currentPlateauSignature
+                        $workerContextStatus = 'disabled'
+                        if ($CaptureMode2WorkerContext) {
+                            $workerContextStatus = 'capture failed'
+                            try {
+                                $contextProbe = Join-Path $PSScriptRoot 'Capture-WorkerStrchrContext.ps1'
+                                if (Test-Path -LiteralPath $contextProbe -PathType Leaf) {
+                                    $null = & $contextProbe -ProcessId $process.Id -OutputPath (Join-Path $runDirectory 'mode2-worker-context-1.txt') -BytesAroundRcx 256
+                                    Start-Sleep -Seconds 6
+                                    $null = & $contextProbe -ProcessId $process.Id -OutputPath (Join-Path $runDirectory 'mode2-worker-context-2.txt') -BytesAroundRcx 256
+                                    $workerContextStatus = 'two bounded context samples captured'
+                                }
+                            }
+                            catch { $workerContextStatus = "capture failed: $($_.Exception.Message)" }
+                        }
                         $plateauDumpPath = Join-Path $runDirectory 'mode2-plateau-stall.dmp'
                         $plateauDumpStatus = 'capture failed'
                         try {
@@ -1575,6 +2205,7 @@ while (-not $process.WaitForExit(10000)) {
                             "Stopped diagnostic PID $($process.Id) at $($now.ToString('o')) after $PlateauSeconds seconds with unchanged mode-2 loader state and framebuffer hash.",
                             "Verified executable: $livePath",
                             "Signature: $currentPlateauSignature",
+                            "Mode-2 worker context: $workerContextStatus",
                             "Thread snapshot: $plateauDumpStatus$(if ($plateauDumpPath) { ' (' + $plateauDumpPath + ')' })"
                         )
                         $stopRecord | Set-Content -LiteralPath (Join-Path $runDirectory 'plateau-stop.txt') -Encoding UTF8
@@ -1702,12 +2333,20 @@ while (-not $process.WaitForExit(10000)) {
                     $progressDumpPath = Join-Path $runDirectory 'nv2a-progress-stall.dmp'
                     $dumpStatus = 'capture failed'
                     try {
-                        $dumpScript = Join-Path $PSScriptRoot 'Capture-ProducerTraceDump.ps1'
-                        if (Test-Path -LiteralPath $dumpScript -PathType Leaf) {
-                            $null = & $dumpScript -ProcessId $process.Id -OutputPath $progressDumpPath
-                            if (Test-Path -LiteralPath $progressDumpPath -PathType Leaf) {
-                                $dumpStatus = 'captured'
+                        if ($CaptureDcf4AtNv2aPlateau) {
+                            $captureScript = Join-Path $PSScriptRoot 'Capture-ProducerTraceRuntimeState.ps1'
+                            $statePath = [IO.Path]::ChangeExtension($progressDumpPath, '.json')
+                            $mapPath = [IO.Path]::ChangeExtension($traceExe, '.map')
+                            $null = & $captureScript -ProcessId $process.Id -ExpectedExecutable $traceExe `
+                                -MapPath $mapPath -OutputPath $statePath -CaptureThreadDump -CaptureDcf4State
+                        } else {
+                            $dumpScript = Join-Path $PSScriptRoot 'Capture-ProducerTraceDump.ps1'
+                            if (Test-Path -LiteralPath $dumpScript -PathType Leaf) {
+                                $null = & $dumpScript -ProcessId $process.Id -OutputPath $progressDumpPath
                             }
+                        }
+                        if (Test-Path -LiteralPath $progressDumpPath -PathType Leaf) {
+                            $dumpStatus = 'captured'
                         }
                     }
                     catch {
@@ -1805,6 +2444,7 @@ while (-not $process.WaitForExit(10000)) {
         }
     }
 }
+$null = Save-FramebufferHistorySample -Final
 $watchdogTimer.Stop()
 if ($guestWriteBreakpoint) {
     try { $guestWriteBreakpoint.WaitForExit(5000) | Out-Null } catch { }
@@ -1833,8 +2473,14 @@ if ($useAsyncTraceRelay) {
         '[FILE-IO]', '[FILE-CALL]', '[FILE-MISS-PATH]',
         '[FILE-LIFECYCLE-OPEN-CAPPED]', '[FILE-LIFECYCLE-OPEN]',
         '[FILE-LIFECYCLE-CLOSE]', '[FILE-OPEN-TARGET-BEGIN]',
-        '[FILE-OPEN-TARGET-DONE]', '[FILE-READ-TARGET-BEGIN]',
-        '[FILE-READ-TARGET-DONE]', '[LOAD-HELPER]', '[LOAD-HELPER-BRANCH]',
+        '[FILE-OPEN-TARGET-DONE]', '[FILE-OPEN-TARGET-SKIP]',
+        '[FILE-OPEN-TARGET-CAP]', '[FILE-READ-TARGET-BEGIN]',
+        '[FILE-READ-TARGET-DONE]', '[THREAD-OBJECT]',
+        '[THREAD-OBJECT-POLL]', '[THREAD-OBJECT-STATE]', '[THREAD-OBJECT-CAP]',
+        '[LOAD-HELPER]', '[LOAD-HELPER-BRANCH]',
+        '[MODE2-READY-ASSET-ENTER]', '[MODE2-READY-ASSET-OPEN]',
+        '[MODE2-READY-ASSET-COPY]', '[MODE2-READY-ASSET-SET]',
+        '[MODE2-READY-CONSUMER]',
         '[READ]',
         '[LOAD-HELPER-RET]', '[LOAD-HELPER-CALLBACK]', '[LOAD-HELPER-STATE]',
         '[LOAD-STACK]', '[LOAD-RENDER]',
@@ -1849,7 +2495,7 @@ if ($useAsyncTraceRelay) {
         '[SB-DCF4-MARKER-CAP]', '[SB-PFB-POLL]', '[SB-PFB-POLL-CAP]',
         '[WAIT-DCF4-CAP]', '[WAIT-DCE4-CAP]', '[RASTER-SYNC]', '[SYNC-PBSEM]',
         '[DMA-ACK]', '[PB-SEM]', '[PB-SEM-METHOD]',
-        '[NV2A-TICK]', '[RASTER-PERF]', '[PGRAPH-NOTIFY]', '[XID0]', '[XID-DMA0]'
+        '[NV2A-TICK]', '[RASTER-PERF]', '[PGRAPH-NOTIFY]', '[XID0]', '[XID-DMA0]', '[APUMMIO]'
     )
     $markerPattern = ($traceMarkers | Sort-Object Length -Descending |
         ForEach-Object { [regex]::Escape($_) }) -join '|'
@@ -1992,6 +2638,22 @@ if ($useAsyncTraceRelay) {
         ClosedEvidenceAllocatedBytesReclaimed = 0L
         TraceLimitHitCount = $traceLimitHitCount
         TraceLimitHitRows = @($traceLimitHitRows)
+        AllocatedSizeQueryFailureCount = $script:allocatedSizeQueryFailureCount
+        AllocatedSizeQueryFailurePaths = @($script:allocatedSizeQueryFailurePaths)
+        FramebufferHistory = [ordered]@{
+            Enabled = ($FramebufferHistoryCount -gt 0)
+            Cap = $FramebufferHistoryCount
+            CapturesSaved = $script:frameHistoryCaptureCount
+            Retained = @($frameHistoryEntries)
+            Evicted = $script:frameHistoryEvictedCount
+            Dropped = $script:frameHistoryDroppedCount
+            LastDropReason = $script:frameHistoryLastDropReason
+            FinalFramePath = $script:frameHistoryFinalPath
+            FinalFrameSHA256 = $script:frameHistoryFinalHash
+            FinalFrameDropped = $script:frameHistoryFinalDropped
+            FinalFrameReserveBytes = $finalFrameReserveBytes
+            FailureEvidenceReserveBytes = $failureEvidenceReserveBytes
+        }
         FileReadTargetTrace = $fileReadTargetSummary
         ThreadSuspendTrace = $threadSuspendSummary
         GuestCpuSnapshotsEnabled = [bool]($settings.RECOMP_GUEST_CPU_SNAPSHOT -eq '1')
@@ -2002,25 +2664,36 @@ if ($useAsyncTraceRelay) {
         $markerCounts.GetEnumerator() | ForEach-Object {
             '{0} {1}' -f $_.Key, $_.Value
         } | Set-Content -LiteralPath (Join-Path $runDirectory 'trace-counts.txt') -Encoding UTF8
+        @(
+            ('FRAMEBUFFER_HISTORY cap={0} saved={1} retained={2} evicted={3} dropped={4}' -f `
+                $FramebufferHistoryCount, $frameHistoryCaptureCount, $frameHistoryEntries.Count,
+                $frameHistoryEvictedCount, $frameHistoryDroppedCount),
+            ('FINAL_FRAME saved={0} dropped={1} path={2}' -f `
+                [bool]$frameHistoryFinalPath, $frameHistoryFinalDropped, $frameHistoryFinalPath)
+        ) | Add-Content -LiteralPath (Join-Path $runDirectory 'trace-counts.txt') -Encoding UTF8
     }
 
     # Keep stage/failure captures and logs lossless; NTFS compression preserves
     # their names and bytes while reducing the retained footprint after writers
     # have stopped. Never compress writable saves or game assets here.
-    $closedEvidence = @(Get-ChildItem -LiteralPath $runDirectory -File -Force |
+    $closedEvidence = @(Get-ChildItem -LiteralPath $runDirectory -File -Force -Recurse |
         Where-Object { $_.Extension -in '.bmp', '.log' })
+    $compressionQueryFailureStart = $script:allocatedSizeQueryFailureCount
     $closedEvidenceAllocatedBytesBeforeCompression = Get-AllocatedBytesForFiles -Files $closedEvidence
+    $compressionQueryFailuresBefore = $script:allocatedSizeQueryFailureCount - $compressionQueryFailureStart
     $closedEvidenceCompressionExitCode = 0
     if ($closedEvidence.Count -gt 0) {
         & compact.exe /C /I /Q @($closedEvidence | ForEach-Object { $_.FullName }) 2>$null | Out-Null
         $closedEvidenceCompressionExitCode = $LASTEXITCODE
     }
     $closedEvidenceAllocatedBytesAfterCompression = Get-AllocatedBytesForFiles -Files $closedEvidence
-    $closedEvidenceAllocatedBytesReclaimed = if (
-        $closedEvidenceAllocatedBytesBeforeCompression -ge 0 -and
-        $closedEvidenceAllocatedBytesAfterCompression -ge 0) {
+    $compressionQueryFailuresAfter = $script:allocatedSizeQueryFailureCount -
+        $compressionQueryFailureStart - $compressionQueryFailuresBefore
+    $closedEvidenceAllocationMeasurementExact =
+        ($compressionQueryFailuresBefore -eq 0 -and $compressionQueryFailuresAfter -eq 0)
+    $closedEvidenceAllocatedBytesReclaimed = if ($closedEvidenceAllocationMeasurementExact) {
         [long]($closedEvidenceAllocatedBytesBeforeCompression - $closedEvidenceAllocatedBytesAfterCompression)
-    } else { 0L }
+    } else { -1L }
     $storageAllocatedBytesAtExit = Get-RunDirectoryAllocatedBytes -Path $runDirectory
     $resultManifest.RunResult | Add-Member -NotePropertyName ClosedEvidenceCompressedFiles `
         -NotePropertyValue $(if ($closedEvidenceCompressionExitCode -eq 0) { $closedEvidence.Count } else { 0 }) -Force
@@ -2032,8 +2705,11 @@ if ($useAsyncTraceRelay) {
         -NotePropertyValue $closedEvidenceAllocatedBytesAfterCompression -Force
     $resultManifest.RunResult | Add-Member -NotePropertyName ClosedEvidenceAllocatedBytesReclaimed `
         -NotePropertyValue $closedEvidenceAllocatedBytesReclaimed -Force
+    $resultManifest.RunResult | Add-Member -NotePropertyName ClosedEvidenceAllocationMeasurementExact `
+        -NotePropertyValue $closedEvidenceAllocationMeasurementExact -Force
     $resultManifest.RunResult | Add-Member -NotePropertyName RunStorageAllocatedBytesAtExit `
         -NotePropertyValue $storageAllocatedBytesAtExit -Force
     $resultManifest | ConvertTo-Json -Depth 8 |
         Set-Content -LiteralPath (Join-Path $runDirectory 'run-manifest.json') -Encoding UTF8
 }
+

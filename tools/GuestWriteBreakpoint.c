@@ -17,6 +17,7 @@ static FILE *g_log;
 static DWORD g_pid;
 static uintptr_t g_watch_address;
 static DWORD g_last_value;
+static int g_last_value_valid;
 static unsigned g_watch_slot = 4;
 
 static void log_line(const char *format, ...)
@@ -91,6 +92,9 @@ int wmain(int argc, wchar_t **argv)
     uintptr_t guest_va;
     uintptr_t memory_offset;
     DWORD initial_value;
+    ULONGLONG next_poll_log;
+    unsigned exception_rows = 0;
+    int attach_breakpoint_pending = 1;
     int attached = 0;
 
     if (argc != 5) {
@@ -114,17 +118,20 @@ int wmain(int argc, wchar_t **argv)
         fclose(g_log);
         return 4;
     }
-    if (!read_dword(process, g_watch_address, &initial_value)) {
-        log_line("ATTACH-FAILED step=ReadProcessMemory address=%p error=%lu",
-                 (void *)g_watch_address, GetLastError());
-        CloseHandle(process);
-        fclose(g_log);
-        return 5;
+    next_poll_log = GetTickCount64() + 5000;
+    if (read_dword(process, g_watch_address, &initial_value)) {
+        g_last_value = initial_value;
+        g_last_value_valid = 1;
+        log_line("ATTACH pid=%lu guest_va=%08llX memory_offset=%p host_va=%p initial=%08lX",
+                 g_pid, (unsigned long long)guest_va, (void *)memory_offset,
+                 (void *)g_watch_address, g_last_value);
+    } else {
+        DWORD read_error = GetLastError();
+        g_last_value_valid = 0;
+        log_line("ATTACH pid=%lu guest_va=%08llX memory_offset=%p host_va=%p initial=unreadable error=%lu; arming address watch",
+                 g_pid, (unsigned long long)guest_va, (void *)memory_offset,
+                 (void *)g_watch_address, read_error);
     }
-    g_last_value = initial_value;
-    log_line("ATTACH pid=%lu guest_va=%08llX memory_offset=%p host_va=%p initial=%08lX",
-             g_pid, (unsigned long long)guest_va, (void *)memory_offset,
-             (void *)g_watch_address, g_last_value);
 
     if (!DebugActiveProcess(g_pid)) {
         log_line("ATTACH-FAILED step=DebugActiveProcess error=%lu", GetLastError());
@@ -136,8 +143,30 @@ int wmain(int argc, wchar_t **argv)
     DebugSetProcessKillOnExit(FALSE);
 
     for (;;) {
-        if (!WaitForDebugEvent(&event, INFINITE)) {
-            last_error = GetLastError();
+        if (!WaitForDebugEvent(&event, 100)) {
+            DWORD wait_error = GetLastError();
+            if (wait_error == ERROR_SEM_TIMEOUT) {
+                DWORD current_value;
+                if (read_dword(process, g_watch_address, &current_value)) {
+                    ULONGLONG now = GetTickCount64();
+                    if (!g_last_value_valid) {
+                        log_line("MEMORY-READY tick=%llu value=%08lX",
+                                 now, current_value);
+                        g_last_value = current_value;
+                        g_last_value_valid = 1;
+                        next_poll_log = now + 5000;
+                    } else if (current_value != g_last_value) {
+                        log_line("POLL-CHANGE tick=%llu old=%08lX new=%08lX",
+                                 now, g_last_value, current_value);
+                        g_last_value = current_value;
+                    } else if (now >= next_poll_log) {
+                        log_line("POLL tick=%llu value=%08lX", now, current_value);
+                        next_poll_log = now + 5000;
+                    }
+                }
+                continue;
+            }
+            last_error = wait_error;
             log_line("DEBUG-FAILED step=WaitForDebugEvent error=%lu", last_error);
             break;
         }
@@ -146,7 +175,8 @@ int wmain(int argc, wchar_t **argv)
         case CREATE_PROCESS_DEBUG_EVENT:
             if (arm_thread(event.u.CreateProcessInfo.hThread, event.dwThreadId)) {
                 /* Read the current value after the create event is stopped. */
-                read_dword(process, g_watch_address, &g_last_value);
+                if (read_dword(process, g_watch_address, &g_last_value))
+                    g_last_value_valid = 1;
             }
             if (event.u.CreateProcessInfo.hThread)
                 CloseHandle(event.u.CreateProcessInfo.hThread);
@@ -162,6 +192,27 @@ int wmain(int argc, wchar_t **argv)
             break;
 
         case EXCEPTION_DEBUG_EVENT:
+            /* DebugActiveProcess arranges an initial breakpoint after the
+             * attach events. Consume that debugger synchronization trap so
+             * it is not passed on as an application breakpoint. */
+            if (attach_breakpoint_pending
+                && event.u.Exception.ExceptionRecord.ExceptionCode == EXCEPTION_BREAKPOINT) {
+                attach_breakpoint_pending = 0;
+                log_line("ATTACH-BREAKPOINT tid=%lu address=%p first_chance=%lu",
+                         event.dwThreadId,
+                         event.u.Exception.ExceptionRecord.ExceptionAddress,
+                         event.u.Exception.dwFirstChance);
+                ContinueDebugEvent(event.dwProcessId, event.dwThreadId, DBG_CONTINUE);
+                continue;
+            }
+            if (exception_rows < 32) {
+                log_line("EXCEPTION tid=%lu code=%08lX address=%p first_chance=%lu",
+                         event.dwThreadId,
+                         event.u.Exception.ExceptionRecord.ExceptionCode,
+                         event.u.Exception.ExceptionRecord.ExceptionAddress,
+                         event.u.Exception.dwFirstChance);
+                exception_rows++;
+            }
             if (event.u.Exception.ExceptionRecord.ExceptionCode == EXCEPTION_SINGLE_STEP
                 && g_watch_slot < 4) {
                 CONTEXT context;
@@ -176,11 +227,18 @@ int wmain(int argc, wchar_t **argv)
                     dr6 = context.Dr6;
                     if ((dr6 & ((DWORD64)1 << g_watch_slot)) != 0) {
                         if (read_dword(process, g_watch_address, &current_value)) {
-                            log_line("WRITE tick=%llu tid=%lu old=%08lX new=%08lX native_rip=%016llX",
-                                     GetTickCount64(), event.dwThreadId, g_last_value,
-                                     current_value,
-                                     (unsigned long long)context.Rip);
+                            if (g_last_value_valid) {
+                                log_line("WRITE tick=%llu tid=%lu old=%08lX new=%08lX native_rip=%016llX",
+                                         GetTickCount64(), event.dwThreadId, g_last_value,
+                                         current_value,
+                                         (unsigned long long)context.Rip);
+                            } else {
+                                log_line("WRITE tick=%llu tid=%lu old=unknown new=%08lX native_rip=%016llX",
+                                         GetTickCount64(), event.dwThreadId, current_value,
+                                         (unsigned long long)context.Rip);
+                            }
                             g_last_value = current_value;
+                            g_last_value_valid = 1;
                         } else {
                             log_line("WRITE-READ-FAILED tid=%lu error=%lu",
                                      event.dwThreadId, GetLastError());

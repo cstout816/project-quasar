@@ -45,3 +45,16 @@ CMakeFiles/
 
 # Root-level runtime kernel diagnostics
 xbox_kernel.log
+
+# Local storage-cleanup staging and audit records
+/DELETE-ME-*/
+/CLEANUP-2026-11-06/
+
+
+# Local scratch, caches and editor backups
+__pycache__/
+*.pyc
+*.dmp
+*.pre-quasar-contract
+/_pq_screenshot_handoff/
+/analysis/scratch-*/

@@ -68,7 +68,7 @@ def screen(frame):
     return None
 
 
-def route(pid, output, expected_image, max_seconds, confirm_ms=550):
+def route(pid, output, expected_image, max_seconds, confirm_ms=550, nav_ms=350):
     kernel = ct.WinDLL("kernel32", use_last_error=True)
     kernel.OpenProcess.argtypes = (ct.c_uint, ct.c_int, ct.c_uint)
     kernel.OpenProcess.restype = ct.c_void_p
@@ -149,9 +149,11 @@ def route(pid, output, expected_image, max_seconds, confirm_ms=550):
         flow = [
             ("title", "a:550", "campaign"),
             ("campaign", "a:550", "list-as-new"),
-            ("list-as-new", "ldown:350", "listed"),
+            # A long hold auto-repeats once menus run near full rate (60 Hz
+            # vblank, GPU scene path): nav_ms shortens the cursor tap.
+            ("list-as-new", f"ldown:{nav_ms}", "listed"),
             ("listed", "a:550", "pilot-0"),
-            *((f"pilot-{i}", "ldown:350", f"pilot-{i + 1}") for i in range(7)),
+            *((f"pilot-{i}", f"ldown:{nav_ms}", f"pilot-{i + 1}") for i in range(7)),
             ("pilot-7", "a:550", "complete"),
             ("complete", "a:550", None),
         ]

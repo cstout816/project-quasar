@@ -211,16 +211,16 @@ try {
     $frame.AddrStack = $stack
     $frame.AddrFrame = $fp
     "Dump=$DumpPath TID=$ThreadId StackStart=0x{0:X} StackBytes={1}" -f $thread.StackStart,$thread.StackSize
-    $lastPc = [ulong]0
+    $lastPc = [uint64]0
     for ($i = 0; $i -lt 64; $i++) {
-        $pcAddress = [ulong]$frame.AddrPC.Offset
+        $pcAddress = [uint64]$frame.AddrPC.Offset
         if ($pcAddress -ne $lastPc) {
             $module = $dumpModules | Where-Object { $pcAddress -ge $_.Base -and $pcAddress -lt ($_.Base + $_.Size) } | Select-Object -First 1
             if (-not $module) {
                 if ($pcAddress) { "Stop: unwind reached non-module address 0x{0:X}." -f $pcAddress }
                 break
             }
-            $moduleOffset = $pcAddress - [ulong]$module.Base
+            $moduleOffset = $pcAddress - [uint64]$module.Base
             "#{0:D2} {1}+0x{2:X} SP=0x{3:X} FP=0x{4:X}" -f $i,$module.Name,$moduleOffset,$frame.AddrStack.Offset,$frame.AddrFrame.Offset
             $lastPc = $pcAddress
         }
